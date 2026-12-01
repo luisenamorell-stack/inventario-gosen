@@ -19,6 +19,7 @@ import {
   CreditPaymentAbone,
   StoreWarehousesData,
   RestaurantStoreData,
+  RechargesStoreData,
   resolveInvoiceIssuerName,
   doesSaleBelongToCollaborator,
   isCollaboratorRouteCollector,
@@ -41,6 +42,7 @@ import { AuditView } from './components/AuditView';
 import { PriceCheckerTab } from './components/PriceCheckerTab';
 import { SuppliersView } from './components/SuppliersView';
 import { OnlineSalesView } from './components/OnlineSalesView';
+import { RechargesView } from './components/RechargesView';
 import { PurchasesView } from './components/PurchasesView';
 import { StoreSettingsView } from './components/StoreSettingsView';
 import { DigitalCatalogView } from './components/DigitalCatalogView';
@@ -175,6 +177,10 @@ import {
   fetchRestaurantDataOnce,
   subscribeToRestaurantData,
   saveRestaurantDataToFirestore,
+  getCachedRechargesData,
+  fetchRechargesDataOnce,
+  subscribeToRechargesData,
+  saveRechargesDataToFirestore,
   seedInitialDataIfEmpty,
   pingFirestore,
   fetchBackendSyncStatus,
@@ -335,6 +341,9 @@ export const App: React.FC = () => {
   );
   const [restaurantData, setRestaurantData] = useState<RestaurantStoreData>(() =>
     getCachedRestaurantData(getActiveCompanyId())
+  );
+  const [rechargesData, setRechargesData] = useState<RechargesStoreData>(() =>
+    getCachedRechargesData(getActiveCompanyId())
   );
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('pos');
   const [pendingPriceCheckerCreditHandoff, setPendingPriceCheckerCreditHandoff] =
@@ -691,7 +700,14 @@ export const App: React.FC = () => {
               phone: compObj?.phone || '',
               address: compObj?.address || '',
               accessPassword: compObj?.adminPassword || 'ADMIN2026',
-              allowedModules: compObj?.allowedModules || [...ALL_COMPANY_MODULES],
+              allowedModules: resolveCompanyAllowedModules(compObj?.allowedModules, {
+                enableOnlineSales: compObj?.enableOnlineSales,
+                enableRestaurantModule: compObj?.enableRestaurantModule,
+                enableRechargesModule: compObj?.enableRechargesModule,
+              }),
+              enableOnlineSales: compObj?.enableOnlineSales,
+              enableRestaurantModule: compObj?.enableRestaurantModule,
+              enableRechargesModule: compObj?.enableRechargesModule,
               enableDeliveryDvolada: compObj?.enableDeliveryDvolada ?? false,
               enableCreditContract: compObj?.enableCreditContract ?? false,
               enableDigitalSignature:
@@ -712,6 +728,7 @@ export const App: React.FC = () => {
     setPosFinanceData(getCachedPOSFinanceData(cleanSlug));
     setWarehousesData(getCachedStoreWarehouses(cleanSlug));
     setRestaurantData(getCachedRestaurantData(cleanSlug));
+    setRechargesData(getCachedRechargesData(cleanSlug));
     setActivityLogs([]);
   }, [companies]);
 
@@ -934,6 +951,8 @@ export const App: React.FC = () => {
         enableOnlineSales: !isOnlineSalesOff,
         enableRestaurantModule:
           activeComp?.enableRestaurantModule ?? storeSettings.enableRestaurantModule,
+        enableRechargesModule:
+          activeComp?.enableRechargesModule ?? storeSettings.enableRechargesModule,
       });
 
       if (!compModules.includes(targetTab)) {
@@ -1128,6 +1147,10 @@ export const App: React.FC = () => {
                     matchedTenant.enableRestaurantModule !== undefined
                       ? matchedTenant.enableRestaurantModule
                       : settings.enableRestaurantModule,
+                  enableRechargesModule:
+                    matchedTenant.enableRechargesModule !== undefined
+                      ? matchedTenant.enableRechargesModule
+                      : settings.enableRechargesModule,
                 }
               ),
               enableOnlineSales:
@@ -1138,6 +1161,10 @@ export const App: React.FC = () => {
                 matchedTenant.enableRestaurantModule !== undefined
                   ? matchedTenant.enableRestaurantModule
                   : settings.enableRestaurantModule,
+              enableRechargesModule:
+                matchedTenant.enableRechargesModule !== undefined
+                  ? matchedTenant.enableRechargesModule
+                  : settings.enableRechargesModule,
               enableDeliveryDvolada:
                 matchedTenant.enableDeliveryDvolada !== undefined
                   ? matchedTenant.enableDeliveryDvolada
@@ -1218,9 +1245,14 @@ export const App: React.FC = () => {
             myTenant.enableRestaurantModule !== undefined
               ? Boolean(myTenant.enableRestaurantModule)
               : prev.enableRestaurantModule;
+          const isRechargesEnabled =
+            myTenant.enableRechargesModule !== undefined
+              ? Boolean(myTenant.enableRechargesModule)
+              : prev.enableRechargesModule;
           const effectiveMods = resolveCompanyAllowedModules(baseMods, {
             enableOnlineSales: isOnlineEnabled,
             enableRestaurantModule: isRestaurantEnabled,
+            enableRechargesModule: isRechargesEnabled,
           });
 
           const updated: StoreSettings = {
@@ -1228,6 +1260,7 @@ export const App: React.FC = () => {
             allowedModules: effectiveMods,
             enableOnlineSales: isOnlineEnabled,
             enableRestaurantModule: isRestaurantEnabled,
+            enableRechargesModule: isRechargesEnabled,
             enableDeliveryDvolada:
               myTenant.enableDeliveryDvolada !== undefined
                 ? myTenant.enableDeliveryDvolada
@@ -1280,6 +1313,7 @@ export const App: React.FC = () => {
     let unsubscribePosFinance: (() => void) | undefined;
     let unsubscribeWarehouses: (() => void) | undefined;
     let unsubscribeRestaurant: (() => void) | undefined;
+    let unsubscribeRecharges: (() => void) | undefined;
     let unsubscribeInventory: (() => void) | undefined;
     let unsubscribeUsers: (() => void) | undefined;
     let unsubscribePurchases: (() => void) | undefined;
@@ -1312,6 +1346,7 @@ export const App: React.FC = () => {
         .catch(() => {});
       fetchUsersOnce(false, activeCompanyId).then(setUsers).catch(() => {});
       fetchRestaurantDataOnce(activeCompanyId).then(setRestaurantData).catch(() => {});
+      fetchRechargesDataOnce(activeCompanyId).then(setRechargesData).catch(() => {});
 
       unsubscribeSales = subscribeToSales(
         (liveSales) => {
@@ -1350,6 +1385,13 @@ export const App: React.FC = () => {
       unsubscribeRestaurant = subscribeToRestaurantData(
         (liveRestaurant) => {
           setRestaurantData(liveRestaurant);
+        },
+        activeCompanyId
+      );
+
+      unsubscribeRecharges = subscribeToRechargesData(
+        (liveRecharges) => {
+          setRechargesData(liveRecharges);
         },
         activeCompanyId
       );
@@ -1395,6 +1437,7 @@ export const App: React.FC = () => {
       if (unsubscribeAuditHistory) unsubscribeAuditHistory();
       if (unsubscribeWarehouses) unsubscribeWarehouses();
       if (unsubscribeRestaurant) unsubscribeRestaurant();
+      if (unsubscribeRecharges) unsubscribeRecharges();
       if (unsubscribeUsers) unsubscribeUsers();
       if (unsubscribePurchases) unsubscribePurchases();
       if (unsubscribeSuppliers) unsubscribeSuppliers();
@@ -1445,6 +1488,11 @@ export const App: React.FC = () => {
           if (activeTab === 'restaurant' && !loadedModulesRef.current[`restaurant${keySuffix}`]) {
             loadedModulesRef.current[`restaurant${keySuffix}`] = true;
             fetchRestaurantDataOnce(activeCompanyId).then(setRestaurantData).catch(console.warn);
+          }
+        } else if (activeTab === 'recharges') {
+          if (!loadedModulesRef.current[`recharges${keySuffix}`]) {
+            loadedModulesRef.current[`recharges${keySuffix}`] = true;
+            fetchRechargesDataOnce(activeCompanyId).then(setRechargesData).catch(console.warn);
           }
         } else if (activeTab === 'inventory') {
           if (!loadedModulesRef.current[`suppliers${keySuffix}`]) {
@@ -1674,6 +1722,9 @@ export const App: React.FC = () => {
         }
         if (snap.restaurant) {
           setRestaurantData(snap.restaurant);
+        }
+        if (snap.recharges) {
+          setRechargesData(snap.recharges);
         }
         if (Array.isArray(snap.companies) && snap.companies.length > 0) {
           setCompanies(snap.companies);
@@ -1905,6 +1956,7 @@ export const App: React.FC = () => {
         freshAudit,
         freshUsers,
         freshRestaurant,
+        freshRecharges,
       ] = await Promise.all([
         fetchInventorySmart(true, activeCompanyId),
         fetchStoreSettingsOnce(activeCompanyId),
@@ -1916,6 +1968,7 @@ export const App: React.FC = () => {
         fetchAuditHistoryOnce(true, activeCompanyId),
         fetchUsersOnce(true, activeCompanyId),
         fetchRestaurantDataOnce(activeCompanyId),
+        fetchRechargesDataOnce(activeCompanyId),
       ]);
 
       const delCodesSet = new Set<string>(
@@ -1993,6 +2046,7 @@ export const App: React.FC = () => {
       setAuditHistory(mergedAudit);
       setUsers(freshUsers);
       setRestaurantData(freshRestaurant);
+      setRechargesData(freshRecharges);
 
       if (activeTab === 'activity') {
         const freshLogs = await fetchActivityLogsOnce(activeCompanyId);
@@ -2110,6 +2164,10 @@ export const App: React.FC = () => {
                 saved.enableRestaurantModule !== undefined
                   ? saved.enableRestaurantModule
                   : prev.enableRestaurantModule,
+              enableRechargesModule:
+                saved.enableRechargesModule !== undefined
+                  ? saved.enableRechargesModule
+                  : prev.enableRechargesModule,
             }
           ),
           enableOnlineSales:
@@ -2120,6 +2178,10 @@ export const App: React.FC = () => {
             saved.enableRestaurantModule !== undefined
               ? saved.enableRestaurantModule
               : prev.enableRestaurantModule,
+          enableRechargesModule:
+            saved.enableRechargesModule !== undefined
+              ? saved.enableRechargesModule
+              : prev.enableRechargesModule,
           enableDeliveryDvolada:
             saved.enableDeliveryDvolada !== undefined
               ? saved.enableDeliveryDvolada
@@ -3143,6 +3205,32 @@ export const App: React.FC = () => {
     );
   };
 
+  const handleSaveRechargesData = async (nextData: RechargesStoreData) => {
+    setIsSyncing(true);
+    try {
+      const saved = await saveRechargesDataToFirestore(nextData, activeCompanyId);
+      setRechargesData(saved);
+      setLastSyncTime(new Date());
+      return saved;
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleLogRechargesActivity = (action: string, details?: string) => {
+    logActivityInFirestore(
+      {
+        companyId: activeCompanyId,
+        userName: userSession?.userName || 'Usuario',
+        userRole: userSession?.role || 'collaborator',
+        action,
+        module: 'recharges',
+        details,
+      },
+      activeCompanyId
+    );
+  };
+
   const handleRecordCreditPayment = async (sale: SaleRecord, abone: CreditPaymentAbone) => {
     setIsSyncing(true);
     try {
@@ -3813,11 +3901,17 @@ export const App: React.FC = () => {
       ? activeCompanyTenant.enableRestaurantModule
       : storeSettings.enableRestaurantModule;
 
+  const effectiveRechargesFlag =
+    activeCompanyTenant?.enableRechargesModule !== undefined
+      ? activeCompanyTenant.enableRechargesModule
+      : storeSettings.enableRechargesModule;
+
   const companyAllowedModules: ActiveTab[] = resolveCompanyAllowedModules(
     rawCompanyAllowedModules,
     {
       enableOnlineSales: !isOnlineSalesDisabledForCompany,
       enableRestaurantModule: effectiveRestaurantFlag,
+      enableRechargesModule: effectiveRechargesFlag,
     }
   );
 
@@ -4369,6 +4463,18 @@ export const App: React.FC = () => {
                           setSalesSubTab('pos');
                           handleTabChange('sales');
                         }}
+                        showToast={showToast}
+                      />
+                    )}
+
+                  {activeTabToRender === 'recharges' &&
+                    allowedTabsList.includes('recharges') && (
+                      <RechargesView
+                        rechargesData={rechargesData}
+                        storeSettings={storeSettings}
+                        userSession={userSession}
+                        onSaveRechargesData={handleSaveRechargesData}
+                        onRecordActivity={handleLogRechargesActivity}
                         showToast={showToast}
                       />
                     )}

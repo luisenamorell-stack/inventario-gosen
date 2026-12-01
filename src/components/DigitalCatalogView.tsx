@@ -26,8 +26,10 @@ import {
   ShoppingBag,
   Truck,
   Landmark,
+  BookOpen,
 } from 'lucide-react';
 import { WhatsAppIcon } from './SalesView';
+import { CatalogPdfBuilderModal } from './CatalogPdfBuilderModal';
 import { StoreLocationsEditor } from './StoreLocationsEditor';
 import { StoreBankAccountsEditor, mergeBankAccountsWithPendingDraft } from './StoreBankAccountsEditor';
 import {
@@ -56,6 +58,7 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
   const isAdminUser = !userSession || userSession.role === 'admin';
   const [copied, setCopied] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [showCatalogPdfModal, setShowCatalogPdfModal] = useState(false);
 
   // Editable Catalog Settings
   const [whatsappPhone, setWhatsappPhone] = useState(
@@ -213,13 +216,24 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
             </p>
           </div>
 
-          <button
-            onClick={onOpenPreview}
-            className="bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-3 rounded-2xl font-extrabold text-xs sm:text-sm shadow-lg transition-all flex items-center justify-center gap-2 border border-emerald-400/40 cursor-pointer hover:scale-105 active:scale-95 shrink-0"
-          >
-            <Eye className="w-4 h-4" />
-            <span>{isAdminUser ? 'Ver Vista Previa del Cliente' : 'Ver Catálogo Digital'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowCatalogPdfModal(true)}
+              className="bg-white/10 hover:bg-white/20 text-white px-4 py-3 rounded-2xl font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 border border-white/20 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span>Catálogo PDF / Imprimir</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenPreview}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-3 rounded-2xl font-extrabold text-xs sm:text-sm shadow-lg transition-all flex items-center justify-center gap-2 border border-emerald-400/40 cursor-pointer hover:scale-105 active:scale-95 whitespace-nowrap shrink-0"
+            >
+              <Eye className="w-4 h-4 shrink-0" />
+              <span>{isAdminUser ? 'Ver Vista Previa del Cliente' : 'Ver Catálogo Digital'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Live inventory pill metrics */}
@@ -658,6 +672,14 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
           </div>
         </div>
       </div>
+
+      <CatalogPdfBuilderModal
+        isOpen={showCatalogPdfModal}
+        onClose={() => setShowCatalogPdfModal(false)}
+        inventory={inventory}
+        storeSettings={storeSettings}
+        showToast={showToast}
+      />
     </div>
   );
 };

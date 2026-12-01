@@ -58,7 +58,11 @@ import {
   RestaurantTableStatus,
   RestaurantTableShape,
   RestaurantOrderType,
-  KitchenCommandStatus
+  KitchenCommandStatus,
+  RechargesStoreData,
+  RechargeSaleRecord,
+  RechargeBalanceLoad,
+  RechargeExpenseRecord,
 } from '../types';
 import { applyColorStockDelta, normalizeColorStocks } from '../utils/productColorUtils';
 import { INITIAL_INVENTORY, INITIAL_SUPPLIERS } from '../data/mockData';
@@ -2266,6 +2270,7 @@ export interface AuthoritativeHubSnapshot {
   settings?: StoreSettings | null;
   posFinance?: POSFinanceStoreData | null;
   restaurant?: RestaurantStoreData | null;
+  recharges?: RechargesStoreData | null;
   companies?: CompanyTenant[];
   deletedSaleIds?: string[];
   deletedSupplierIds?: string[];
@@ -2878,6 +2883,7 @@ export async function syncCollectionsWithBackendHub(
     settings?: StoreSettings;
     posFinance?: POSFinanceStoreData;
     restaurant?: RestaurantStoreData;
+    recharges?: RechargesStoreData;
     companies?: CompanyTenant[];
     deleteSupplierId?: string;
     deletePurchaseId?: string;
@@ -2900,6 +2906,7 @@ export async function syncCollectionsWithBackendHub(
   settings: StoreSettings | null;
   posFinance: POSFinanceStoreData | null;
   restaurant?: RestaurantStoreData | null;
+  recharges?: RechargesStoreData | null;
   companies: CompanyTenant[];
   updatedAt: number;
 } | null> {
@@ -3951,6 +3958,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   allowedModules: ALL_COMPANY_MODULES,
   enableDeliveryDvolada: true,
   enableRestaurantModule: true,
+  enableRechargesModule: true,
   enableCreditContract: true,
   enableDigitalSignature: true,
   enableWarrantyModule: true,
@@ -3991,10 +3999,13 @@ export function getDefaultStoreSettingsForCompany(companyId = getActiveCompanyId
     allowedModules: resolveCompanyAllowedModules(comp?.allowedModules, {
       enableOnlineSales: comp?.enableOnlineSales,
       enableRestaurantModule: comp?.enableRestaurantModule,
+      enableRechargesModule: comp?.enableRechargesModule,
     }),
     enableDeliveryDvolada: Boolean(comp?.enableDeliveryDvolada === true),
     enableRestaurantModule:
       comp?.enableRestaurantModule !== undefined ? Boolean(comp.enableRestaurantModule) : true,
+    enableRechargesModule:
+      comp?.enableRechargesModule !== undefined ? Boolean(comp.enableRechargesModule) : true,
     enableCreditContract: defaultCreditContract,
     enableDigitalSignature: defaultDigitalSignature,
     enableWarrantyModule: defaultWarrantyModule,
@@ -4163,11 +4174,16 @@ export async function fetchStoreSettingsOnce(companyId = getActiveCompanyId()): 
         data.enableRestaurantModule !== undefined
           ? Boolean(data.enableRestaurantModule)
           : true;
+      const isRechargesEnabled =
+        data.enableRechargesModule !== undefined
+          ? Boolean(data.enableRechargesModule)
+          : true;
       const effectiveAllowedModules: ActiveTab[] = resolveCompanyAllowedModules(
         data.allowedModules,
         {
           enableOnlineSales: isOnlineSalesEnabled,
           enableRestaurantModule: isRestaurantEnabled,
+          enableRechargesModule: isRechargesEnabled,
         }
       );
 
@@ -4215,6 +4231,7 @@ export async function fetchStoreSettingsOnce(companyId = getActiveCompanyId()): 
             : slug === 'gosen',
         enableOnlineSales: isOnlineSalesEnabled,
         enableRestaurantModule: isRestaurantEnabled,
+        enableRechargesModule: isRechargesEnabled,
         enableCreditContract:
           data.enableCreditContract !== undefined
             ? Boolean(data.enableCreditContract)
@@ -4263,11 +4280,16 @@ export async function fetchStoreSettingsOnce(companyId = getActiveCompanyId()): 
           cData.enableRestaurantModule !== undefined
             ? Boolean(cData.enableRestaurantModule)
             : true;
+        const isRechargesEnabled =
+          cData.enableRechargesModule !== undefined
+            ? Boolean(cData.enableRechargesModule)
+            : true;
         const effectiveAllowedModules: ActiveTab[] = resolveCompanyAllowedModules(
           cData.allowedModules,
           {
             enableOnlineSales: isOnlineSalesEnabled,
             enableRestaurantModule: isRestaurantEnabled,
+            enableRechargesModule: isRechargesEnabled,
           }
         );
 
@@ -4290,6 +4312,7 @@ export async function fetchStoreSettingsOnce(companyId = getActiveCompanyId()): 
           enableDeliveryDvolada: Boolean(cData.enableDeliveryDvolada === true),
           enableOnlineSales: isOnlineSalesEnabled,
           enableRestaurantModule: isRestaurantEnabled,
+          enableRechargesModule: isRechargesEnabled,
           enableCreditContract:
             cData.enableCreditContract !== undefined
               ? Boolean(cData.enableCreditContract)
@@ -4360,11 +4383,16 @@ export function subscribeToStoreSettings(
           data.enableRestaurantModule !== undefined
             ? Boolean(data.enableRestaurantModule)
             : true;
+        const isRechargesEnabled =
+          data.enableRechargesModule !== undefined
+            ? Boolean(data.enableRechargesModule)
+            : true;
         const effectiveAllowedModules: ActiveTab[] = resolveCompanyAllowedModules(
           data.allowedModules,
           {
             enableOnlineSales: isOnlineSalesEnabled,
             enableRestaurantModule: isRestaurantEnabled,
+            enableRechargesModule: isRechargesEnabled,
           }
         );
 
@@ -4412,6 +4440,7 @@ export function subscribeToStoreSettings(
               : slug === 'gosen',
           enableOnlineSales: isOnlineSalesEnabled,
           enableRestaurantModule: isRestaurantEnabled,
+          enableRechargesModule: isRechargesEnabled,
           enableCreditContract:
             data.enableCreditContract !== undefined
               ? Boolean(data.enableCreditContract)
@@ -4504,6 +4533,9 @@ export async function saveStoreSettingsToFirestore(
   }
   if (settings.enableRestaurantModule !== undefined) {
     payload.enableRestaurantModule = Boolean(settings.enableRestaurantModule);
+  }
+  if (settings.enableRechargesModule !== undefined) {
+    payload.enableRechargesModule = Boolean(settings.enableRechargesModule);
   }
   if (settings.enableCreditContract !== undefined) {
     payload.enableCreditContract = Boolean(settings.enableCreditContract);
@@ -7154,6 +7186,7 @@ export const DEFAULT_GOSEN_COMPANY: CompanyTenant = {
   allowedModules: ALL_COMPANY_MODULES,
   enableDeliveryDvolada: true,
   enableRestaurantModule: true,
+  enableRechargesModule: true,
   enableCreditContract: true,
   enableDigitalSignature: true,
   enableWarrantyModule: true,
@@ -7199,11 +7232,16 @@ function sanitizeCompanyDoc(slug: string, data: Record<string, any>): CompanyTen
     data.enableRestaurantModule !== undefined
       ? Boolean(data.enableRestaurantModule)
       : true;
+  const isRechargesEnabled =
+    data.enableRechargesModule !== undefined
+      ? Boolean(data.enableRechargesModule)
+      : true;
   const effectiveAllowedModules: ActiveTab[] = resolveCompanyAllowedModules(
     data.allowedModules,
     {
       enableOnlineSales: isOnlineSalesEnabled,
       enableRestaurantModule: isRestaurantEnabled,
+      enableRechargesModule: isRechargesEnabled,
     }
   );
 
@@ -7233,6 +7271,7 @@ function sanitizeCompanyDoc(slug: string, data: Record<string, any>): CompanyTen
         : slug === 'gosen',
     enableOnlineSales: isOnlineSalesEnabled,
     enableRestaurantModule: isRestaurantEnabled,
+    enableRechargesModule: isRechargesEnabled,
     enableCreditContract:
       data.enableCreditContract !== undefined
         ? Boolean(data.enableCreditContract)
@@ -7379,9 +7418,14 @@ export async function saveCompanyToFirestore(company: CompanyTenant): Promise<Co
     company.enableRestaurantModule !== undefined
       ? Boolean(company.enableRestaurantModule)
       : rawAllowedModules.includes('restaurant');
+  const safeEnableRechargesModule =
+    company.enableRechargesModule !== undefined
+      ? Boolean(company.enableRechargesModule)
+      : rawAllowedModules.includes('recharges');
   const safeAllowedModules: ActiveTab[] = resolveCompanyAllowedModules(rawAllowedModules, {
     enableOnlineSales: safeEnableOnlineSales,
     enableRestaurantModule: safeEnableRestaurantModule,
+    enableRechargesModule: safeEnableRechargesModule,
   });
 
   const safeDeliveryDvolada =
@@ -7436,6 +7480,7 @@ export async function saveCompanyToFirestore(company: CompanyTenant): Promise<Co
     enableDeliveryDvolada: safeDeliveryDvolada,
     enableOnlineSales: safeEnableOnlineSales,
     enableRestaurantModule: safeEnableRestaurantModule,
+    enableRechargesModule: safeEnableRechargesModule,
     enableCreditContract: safeEnableCreditContract,
     enableDigitalSignature: safeEnableDigitalSignature,
     enableWarrantyModule: safeEnableWarrantyModule,
@@ -7473,6 +7518,7 @@ export async function saveCompanyToFirestore(company: CompanyTenant): Promise<Co
     enableDeliveryDvolada: normalized.enableDeliveryDvolada,
     enableOnlineSales: normalized.enableOnlineSales,
     enableRestaurantModule: normalized.enableRestaurantModule,
+    enableRechargesModule: normalized.enableRechargesModule,
     enableCreditContract: normalized.enableCreditContract,
     enableDigitalSignature: normalized.enableDigitalSignature,
     enableWarrantyModule: normalized.enableWarrantyModule,
@@ -7521,6 +7567,7 @@ export async function saveCompanyToFirestore(company: CompanyTenant): Promise<Co
       enableDeliveryDvolada: normalized.enableDeliveryDvolada,
       enableOnlineSales: normalized.enableOnlineSales,
       enableRestaurantModule: normalized.enableRestaurantModule,
+      enableRechargesModule: normalized.enableRechargesModule,
       enableCreditContract: normalized.enableCreditContract,
       enableDigitalSignature: normalized.enableDigitalSignature,
       enableWarrantyModule: normalized.enableWarrantyModule,
@@ -9897,6 +9944,237 @@ export async function saveRestaurantDataToFirestore(
     handleFirestoreError(error, OperationType.WRITE, `settings/${getRestaurantDocId(slug)}`);
   }
 }
+
+// ============================================================================
+// RECHARGES (TIGO & CLARO) MODULE PERSISTENCE (settings/recharges_{slug})
+// ============================================================================
+
+const RECHARGES_CACHE_BASE_KEY = 'stockmaster_recharges_data_v1';
+
+function getRechargesDocId(companyId = getActiveCompanyId()): string {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  return slug === 'gosen' ? 'recharges_gosen' : `recharges_${slug}`;
+}
+
+export function getDefaultRechargesData(companyId = getActiveCompanyId()): RechargesStoreData {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  return {
+    companyId: slug,
+    initialBalanceTigo: 0,
+    initialBalanceClaro: 0,
+    commissionPctTigo: 5,
+    commissionPctClaro: 5,
+    lowBalanceThresholdTigo: 300,
+    lowBalanceThresholdClaro: 300,
+    sales: [],
+    balanceLoads: [],
+    expenses: [],
+    updatedAt: 0,
+  };
+}
+
+function sanitizeRechargesData(
+  raw: Partial<RechargesStoreData> | null | undefined,
+  companyId: string
+): RechargesStoreData {
+  const fallback = getDefaultRechargesData(companyId);
+  if (!raw || typeof raw !== 'object') return fallback;
+
+  const sales: RechargeSaleRecord[] = Array.isArray(raw.sales)
+    ? raw.sales
+        .filter((s): s is RechargeSaleRecord => Boolean(s && typeof s === 'object' && s.id))
+        .slice(0, 1500)
+    : [];
+
+  const balanceLoads: RechargeBalanceLoad[] = Array.isArray(raw.balanceLoads)
+    ? raw.balanceLoads
+        .filter((l): l is RechargeBalanceLoad => Boolean(l && typeof l === 'object' && l.id))
+        .slice(0, 600)
+    : [];
+
+  const expenses: RechargeExpenseRecord[] = Array.isArray(raw.expenses)
+    ? raw.expenses
+        .filter((e): e is RechargeExpenseRecord => Boolean(e && typeof e === 'object' && e.id))
+        .slice(0, 600)
+    : [];
+
+  return {
+    companyId: fallback.companyId,
+    initialBalanceTigo: Math.max(0, Number(raw.initialBalanceTigo) || 0),
+    initialBalanceClaro: Math.max(0, Number(raw.initialBalanceClaro) || 0),
+    commissionPctTigo: Math.max(0, Math.min(100, Number(raw.commissionPctTigo ?? fallback.commissionPctTigo))),
+    commissionPctClaro: Math.max(0, Math.min(100, Number(raw.commissionPctClaro ?? fallback.commissionPctClaro))),
+    lowBalanceThresholdTigo: Math.max(0, Number(raw.lowBalanceThresholdTigo ?? fallback.lowBalanceThresholdTigo)),
+    lowBalanceThresholdClaro: Math.max(0, Number(raw.lowBalanceThresholdClaro ?? fallback.lowBalanceThresholdClaro)),
+    sales,
+    balanceLoads,
+    expenses,
+    updatedAt: Number(raw.updatedAt || 0),
+  };
+}
+
+export function getCachedRechargesData(companyId = getActiveCompanyId()): RechargesStoreData {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const key = getScopedCacheKey(RECHARGES_CACHE_BASE_KEY, slug);
+  const cached = safeReadCache<RechargesStoreData>(key);
+  return sanitizeRechargesData(cached, slug);
+}
+
+export function setCachedRechargesData(
+  data: RechargesStoreData,
+  companyId = getActiveCompanyId()
+): void {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const key = getScopedCacheKey(RECHARGES_CACHE_BASE_KEY, slug);
+  safeWriteCache(key, sanitizeRechargesData(data, slug));
+}
+
+export async function fetchRechargesDataOnce(
+  companyId = getActiveCompanyId()
+): Promise<RechargesStoreData> {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const cached = getCachedRechargesData(slug);
+
+  let best: RechargesStoreData = cached;
+
+  try {
+    const hub = await racePromiseWithTimeout(
+      syncCollectionsWithBackendHub({}, slug),
+      2200,
+      null
+    );
+    if (hub?.recharges) {
+      const hubData = sanitizeRechargesData(hub.recharges, slug);
+      if (hubData.updatedAt >= best.updatedAt) {
+        best = hubData;
+      }
+    }
+  } catch {}
+
+  if (isFirestoreQuotaExhausted()) {
+    setCachedRechargesData(best, slug);
+    return best;
+  }
+
+  try {
+    const docRef = doc(db, 'settings', getRechargesDocId(slug));
+    const snap = await withFirestoreTimeout(getDoc(docRef), 2500);
+    if (snap.exists()) {
+      const cloudData = sanitizeRechargesData(snap.data() as Partial<RechargesStoreData>, slug);
+      if (cloudData.updatedAt >= best.updatedAt) {
+        best = cloudData;
+      }
+    }
+  } catch (error) {
+    if (!isQuotaOrNetworkError(error) && !String(error).includes('timed out')) {
+      console.warn('Error fetching recharges data:', error);
+    }
+  }
+
+  setCachedRechargesData(best, slug);
+  return best;
+}
+
+export function subscribeToRechargesData(
+  onData: (data: RechargesStoreData) => void,
+  companyId = getActiveCompanyId()
+): () => void {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  onData(getCachedRechargesData(slug));
+
+  if (isFirestoreQuotaExhausted()) {
+    fetchRechargesDataOnce(slug).then(onData).catch(() => {});
+    return () => {};
+  }
+
+  const docRef = doc(db, 'settings', getRechargesDocId(slug));
+  try {
+    return onSnapshot(
+      docRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const incoming = sanitizeRechargesData(snap.data() as Partial<RechargesStoreData>, slug);
+        const cached = getCachedRechargesData(slug);
+        if (incoming.updatedAt >= cached.updatedAt) {
+          setCachedRechargesData(incoming, slug);
+          onData(incoming);
+        }
+      },
+      (err) => {
+        if (isQuotaOrNetworkError(err)) {
+          fetchRechargesDataOnce(slug).then(onData).catch(() => {});
+        } else {
+          console.warn('Recharges realtime listener warning:', err);
+        }
+      }
+    );
+  } catch {
+    fetchRechargesDataOnce(slug).then(onData).catch(() => {});
+    return () => {};
+  }
+}
+
+export async function saveRechargesDataToFirestore(
+  data: RechargesStoreData,
+  companyId = getActiveCompanyId()
+): Promise<RechargesStoreData> {
+  const slug = isGyGAlias(data.companyId || companyId)
+    ? 'tiendagyg'
+    : normalizeCompanySlug(data.companyId || companyId);
+  const docRef = doc(db, 'settings', getRechargesDocId(slug));
+
+  const normalized = sanitizeRechargesData(
+    {
+      ...data,
+      companyId: slug,
+      updatedAt: Date.now(),
+    },
+    slug
+  );
+
+  setCachedRechargesData(normalized, slug);
+  racePromiseWithTimeout(
+    syncCollectionsWithBackendHub({ recharges: normalized }, slug),
+    2000,
+    null
+  ).catch(() => {});
+
+  if (isFirestoreQuotaExhausted()) {
+    return normalized;
+  }
+
+  try {
+    await withFirestoreTimeout(
+      setDoc(
+        docRef,
+        stripUndefinedDeep({
+          storeName: `Recargas ${slug}`.slice(0, 190),
+          companyId: slug,
+          initialBalanceTigo: normalized.initialBalanceTigo,
+          initialBalanceClaro: normalized.initialBalanceClaro,
+          commissionPctTigo: normalized.commissionPctTigo,
+          commissionPctClaro: normalized.commissionPctClaro,
+          lowBalanceThresholdTigo: normalized.lowBalanceThresholdTigo,
+          lowBalanceThresholdClaro: normalized.lowBalanceThresholdClaro,
+          sales: normalized.sales,
+          balanceLoads: normalized.balanceLoads,
+          expenses: normalized.expenses,
+          updatedAt: normalized.updatedAt,
+        }),
+        { merge: true }
+      ),
+      2500
+    );
+    return normalized;
+  } catch (error) {
+    if (isQuotaOrNetworkError(error) || String(error).includes('timed out')) {
+      console.warn('Recharges data saved in local cache & hub; cloud sync deferred:', error);
+      return normalized;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `settings/${getRechargesDocId(slug)}`);
+  }
+}
+
 
 
 

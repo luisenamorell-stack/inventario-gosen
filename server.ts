@@ -1028,6 +1028,7 @@ interface ServerTenantStore {
   settings: any | null;
   posFinance: any | null;
   restaurant: any | null;
+  recharges?: any | null;
   updatedAt: number;
 }
 
@@ -1155,6 +1156,7 @@ function getTenantStore(companyId?: string): ServerTenantStore {
       settings: null,
       posFinance: null,
       restaurant: null,
+      recharges: null,
       updatedAt: 0,
     };
   }
@@ -1951,6 +1953,10 @@ async function hydrateTenantDataFromFirestoreRest(
         ? ['restaurant_tiendagyg', 'restaurant_comercial-gyg']
         : [slug === 'gosen' ? 'restaurant_gosen' : `restaurant_${slug}`];
 
+      const rechargesDocIds = isGyG
+        ? ['recharges_tiendagyg', 'recharges_comercial-gyg']
+        : [slug === 'gosen' ? 'recharges_gosen' : `recharges_${slug}`];
+
       const [
         invQuery,
         salesQuery,
@@ -1960,6 +1966,7 @@ async function hydrateTenantDataFromFirestoreRest(
         posDocs,
         whDocs,
         restDocs,
+        rechargesDocs,
       ] = await Promise.all([
         fetchTenantCollectionDocs('inventory', slug === 'gosen' ? 6000 : 4000),
         fetchTenantCollectionDocs('sales', 3000),
@@ -1969,6 +1976,7 @@ async function hydrateTenantDataFromFirestoreRest(
         Promise.all(posFinanceDocIds.map((id) => fetchDocById('settings', id))),
         Promise.all(warehouseDocIds.map((id) => fetchDocById('settings', id))),
         Promise.all(restaurantDocIds.map((id) => fetchDocById('settings', id))),
+        Promise.all(rechargesDocIds.map((id) => fetchDocById('settings', id))),
       ]);
 
       const invDocs = invQuery.docs;
@@ -2291,6 +2299,19 @@ async function hydrateTenantDataFromFirestoreRest(
           tenant.restaurant = { ...parsed.data, companyId: slug, updatedAt: fsTs };
           changed = true;
           changedScopes.add('restaurant');
+        }
+      }
+
+      for (const rawRech of rechargesDocs) {
+        if (!rawRech) continue;
+        const parsed = parseFirestoreRestDoc(rawRech);
+        if (!parsed) continue;
+        const fsTs = Math.max(Number(parsed.data.updatedAt || 0), parsed.updateTimeMs || 0);
+        const prevTs = Number(tenant.recharges?.updatedAt || 0);
+        if (!tenant.recharges || fsTs > prevTs) {
+          tenant.recharges = { ...parsed.data, companyId: slug, updatedAt: fsTs };
+          changed = true;
+          changedScopes.add('recharges');
         }
       }
 
@@ -3385,6 +3406,9 @@ app.get('/api/cloud-sync/snapshot', requireAuthSession, async (req, res) => {
     if (includeScope('restaurant')) {
       response.restaurant = tenant.restaurant;
     }
+    if (includeScope('recharges')) {
+      response.recharges = tenant.recharges || null;
+    }
     if (includeScope('companies')) {
       response.companies = session.sa
         ? Object.values(syncDbMemory.companies).map(redactCompanyForResponse)
@@ -3741,6 +3765,7 @@ app.post('/api/cloud-sync/collections', requireAuthSession, (req, res) => {
       settings,
       posFinance,
       restaurant,
+      recharges,
       companies,
       deleteSupplierId,
       deletePurchaseId,
@@ -4193,6 +4218,21 @@ app.post('/api/cloud-sync/collections', requireAuthSession, (req, res) => {
       }
     }
 
+    if (recharges && typeof recharges === 'object') {
+      const safeRecharges = stripUnsafeKeys(recharges);
+      const incTs = Number(safeRecharges.updatedAt || 0);
+      const prev = tenant.recharges;
+      const prevTs = Number(prev?.updatedAt || 0);
+      if (!prev || incTs >= prevTs) {
+        const nextRech = { ...safeRecharges, companyId: slug };
+        if (JSON.stringify(nextRech) !== JSON.stringify(prev)) {
+          tenant.recharges = nextRech;
+          changed = true;
+          changedScopes.add('recharges');
+        }
+      }
+    }
+
     if (Array.isArray(companies) && companies.length > 0) {
       if (session.sa || isAdminOrSa) {
         for (const rawComp of companies) {
@@ -4286,6 +4326,7 @@ app.post('/api/cloud-sync/collections', requireAuthSession, (req, res) => {
       settings: redactSettingsForResponse(tenant.settings),
       posFinance: tenant.posFinance,
       restaurant: tenant.restaurant,
+      recharges: tenant.recharges || null,
       companies: scopedCompanies,
       updatedAt: tenant.updatedAt,
     });

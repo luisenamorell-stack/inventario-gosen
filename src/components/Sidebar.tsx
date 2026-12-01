@@ -29,6 +29,7 @@ import {
   Video,
   Navigation,
   UtensilsCrossed,
+  Smartphone,
 } from 'lucide-react';
 import { MiAppHNCashRegisterIcon } from './MiAppHNLogo';
 
@@ -154,6 +155,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       activeColor: 'bg-rose-600 text-white',
     },
     {
+      id: 'recharges' as ActiveTab,
+      label: 'Recargas Tigo / Claro',
+      icon: Smartphone,
+      activeColor: 'bg-[#00377B] text-white',
+    },
+    {
       id: 'inventory' as ActiveTab,
       label: 'Inventario',
       icon: List,
@@ -226,6 +233,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (!effectiveCompanyModules.includes(item.id)) return false;
     }
     if (item.id === 'online-sales' && storeSettings?.enableOnlineSales === false) {
+      return false;
+    }
+    if (item.id === 'recharges' && storeSettings?.enableRechargesModule === false) {
       return false;
     }
     if (!userSession) return true;

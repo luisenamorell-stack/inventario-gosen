@@ -77,6 +77,7 @@ export type ActiveTab =
   | 'sales'
   | 'restaurant'
   | 'online-sales'
+  | 'recharges'
   | 'purchases'
   | 'audit'
   | 'price-checker'
@@ -92,6 +93,7 @@ export const ALL_COMPANY_MODULES: ActiveTab[] = [
   'sales',
   'restaurant',
   'online-sales',
+  'recharges',
   'inventory',
   'warehouses',
   'price-checker',
@@ -109,6 +111,7 @@ export function resolveCompanyAllowedModules(
   options?: {
     enableOnlineSales?: boolean;
     enableRestaurantModule?: boolean;
+    enableRechargesModule?: boolean;
   }
 ): ActiveTab[] {
   const base: ActiveTab[] =
@@ -126,6 +129,11 @@ export function resolveCompanyAllowedModules(
   const isRestaurantEnabled =
     options?.enableRestaurantModule !== undefined
       ? Boolean(options.enableRestaurantModule)
+      : true;
+
+  const isRechargesEnabled =
+    options?.enableRechargesModule !== undefined
+      ? Boolean(options.enableRechargesModule)
       : true;
 
   let next = [...base];
@@ -146,6 +154,22 @@ export function resolveCompanyAllowedModules(
     }
   } else {
     next = next.filter((m) => m !== 'restaurant');
+  }
+
+  if (isRechargesEnabled) {
+    if (!next.includes('recharges')) {
+      const onlineIdx = next.indexOf('online-sales');
+      const salesIdx = next.indexOf('sales');
+      if (onlineIdx >= 0) {
+        next.splice(onlineIdx + 1, 0, 'recharges');
+      } else if (salesIdx >= 0) {
+        next.splice(salesIdx + 1, 0, 'recharges');
+      } else {
+        next.push('recharges');
+      }
+    }
+  } else {
+    next = next.filter((m) => m !== 'recharges');
   }
 
   return next;
@@ -312,6 +336,7 @@ export interface CompanyTenant {
   enableDeliveryDvolada?: boolean;
   enableOnlineSales?: boolean;
   enableRestaurantModule?: boolean;
+  enableRechargesModule?: boolean;
   enableCreditContract?: boolean;
   enableDigitalSignature?: boolean;
   enableWarrantyModule?: boolean;
@@ -372,7 +397,7 @@ export interface ActivityLogRecord {
   userName: string;
   userRole: UserRole;
   action: string;
-  module: 'sales' | 'restaurant' | 'online-sales' | 'inventory' | 'warehouses' | 'purchases' | 'audit' | 'suppliers' | 'settings' | 'users' | 'catalog';
+  module: 'sales' | 'restaurant' | 'online-sales' | 'recharges' | 'inventory' | 'warehouses' | 'purchases' | 'audit' | 'suppliers' | 'settings' | 'users' | 'catalog';
   details?: string;
 }
 
@@ -970,6 +995,7 @@ export interface StoreSettings {
   enableDeliveryDvolada?: boolean;
   enableOnlineSales?: boolean;
   enableRestaurantModule?: boolean;
+  enableRechargesModule?: boolean;
   enableCreditContract?: boolean;
   enableDigitalSignature?: boolean;
   enableWarrantyModule?: boolean;
@@ -1482,6 +1508,82 @@ export interface RestaurantStoreData {
   kitchenTickets: KitchenCommandTicket[];
   orderSequence: number;
   ticketSequence: number;
+  updatedAt: number;
+}
+
+export type RechargeCarrier = 'tigo' | 'claro';
+
+export type RechargeSaleType = 'recarga' | 'paquete';
+
+export type RechargePaymentMethod = 'cash' | 'transfer' | 'credit';
+
+export type RechargeExpenseCategory =
+  | 'alquiler'
+  | 'internet'
+  | 'energia'
+  | 'comision_bancaria'
+  | 'transporte'
+  | 'salarios'
+  | 'otros';
+
+export interface RechargeSaleRecord {
+  id: string;
+  carrier: RechargeCarrier;
+  type: RechargeSaleType;
+  packageName?: string;
+  phoneNumber?: string;
+  customerName?: string;
+  balanceDeducted: number;
+  extraFee: number;
+  amountCharged: number;
+  commissionPct: number;
+  profitAmount: number;
+  paymentMethod: RechargePaymentMethod;
+  isPaid: boolean;
+  paidAt?: number;
+  notes?: string;
+  recordedBy: string;
+  timestamp: number;
+  date: string;
+}
+
+export interface RechargeBalanceLoad {
+  id: string;
+  carrier: RechargeCarrier;
+  balanceReceived: number;
+  costPaid: number;
+  bonusAmount: number;
+  effectivePct: number;
+  providerName?: string;
+  reference?: string;
+  notes?: string;
+  recordedBy: string;
+  timestamp: number;
+  date: string;
+}
+
+export interface RechargeExpenseRecord {
+  id: string;
+  carrier: RechargeCarrier | 'general';
+  category: RechargeExpenseCategory;
+  description: string;
+  amount: number;
+  recordedBy: string;
+  timestamp: number;
+  date: string;
+}
+
+export interface RechargesStoreData {
+  companyId: string;
+  initialBalanceTigo: number;
+  initialBalanceClaro: number;
+  commissionPctTigo: number;
+  commissionPctClaro: number;
+  lowBalanceThresholdTigo: number;
+  lowBalanceThresholdClaro: number;
+  sales: RechargeSaleRecord[];
+  balanceLoads: RechargeBalanceLoad[];
+  expenses: RechargeExpenseRecord[];
   updatedAt: number;
 }
 

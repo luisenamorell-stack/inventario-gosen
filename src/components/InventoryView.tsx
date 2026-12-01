@@ -29,7 +29,8 @@ import {
   Boxes,
   Palette,
   Images,
-  ArrowLeftRight
+  ArrowLeftRight,
+  BookOpen,
 } from 'lucide-react';
 import {
   PRESET_PRODUCT_COLORS,
@@ -49,6 +50,7 @@ import {
 } from './SkeletonLoaders';
 import { BulkStockImportModal, StockUpdateMode } from './BulkStockImportModal';
 import { PrintFormatModal } from './PrintFormatModal';
+import { CatalogPdfBuilderModal } from './CatalogPdfBuilderModal';
 import { buildInventoryReportHtml, downloadInventoryReportPdf } from '../utils/printPdfService';
 import {
   cleanCategoryName,
@@ -136,6 +138,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(showModalInitially);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [showInventoryPrintModal, setShowInventoryPrintModal] = useState(false);
+  const [showCatalogPdfModal, setShowCatalogPdfModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isUploadingImage2, setIsUploadingImage2] = useState(false);
@@ -1041,9 +1044,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setShowCatalogPdfModal(true)}
+            className="min-h-[44px] bg-white text-slate-800 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold hover:bg-slate-50 active:scale-95 transition-all shadow-2xs flex items-center justify-center gap-2 cursor-pointer border border-slate-300 whitespace-nowrap"
+            title="Crear catálogo imprimible o en PDF organizado por categorías y precios"
+          >
+            <BookOpen className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>Catálogo PDF</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowInventoryPrintModal(true)}
             className="min-h-[44px] bg-white text-slate-800 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold hover:bg-slate-50 active:scale-95 transition-all shadow-2xs flex items-center justify-center gap-2 cursor-pointer border border-slate-300 whitespace-nowrap"
-            title="Imprimir catálogo o descargar PDF de inventario valorizado en cualquier impresora"
+            title="Imprimir reporte o descargar PDF de inventario valorizado en cualquier impresora"
           >
             <Printer className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>Imprimir / PDF</span>
@@ -3763,6 +3775,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             `Categoría: ${selectedCategory === 'all' ? 'Todas' : selectedCategory} | Proveedor: ${selectedSupplier === 'all' ? 'Todos' : selectedSupplier}`
           )
         }
+        showToast={showToast}
+      />
+
+      {/* Printable & PDF Product Catalog Builder Modal (Categories & Prices) */}
+      <CatalogPdfBuilderModal
+        isOpen={showCatalogPdfModal}
+        onClose={() => setShowCatalogPdfModal(false)}
+        inventory={inventory}
+        storeSettings={storeSettings}
+        initialCategory={selectedCategory}
         showToast={showToast}
       />
     </div>

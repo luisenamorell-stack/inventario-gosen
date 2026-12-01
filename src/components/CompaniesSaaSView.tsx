@@ -87,6 +87,7 @@ import {
   ScrollText,
   UtensilsCrossed,
   Calculator,
+  Smartphone,
 } from 'lucide-react';
 import { WhatsAppIcon } from './SalesView';
 import { printHtmlDocument, downloadSaaSReceiptPdf } from '../utils/printPdfService';
@@ -105,6 +106,7 @@ export const SAAS_MODULE_OPTIONS: {
   { id: 'sales', label: 'Ventas y Facturación (POS)', desc: 'Caja registradora, tickets y cobros', icon: ShoppingCart },
   { id: 'restaurant', label: 'Restaurante, Mesas y Comandera', desc: 'Salón visual de mesas, comandas de cocina KDS y POS integrado', icon: UtensilsCrossed },
   { id: 'online-sales', label: 'Ventas Online / Live (TikTok y Redes)', desc: 'Control de ventas por redes, clientes, envíos, costo de guías y ganancias', icon: Video },
+  { id: 'recharges', label: 'Recargas Tigo y Claro', desc: 'Control de saldos electrónicos, ventas de recargas/paquetes, gastos y ganancias', icon: Smartphone },
   { id: 'inventory', label: 'Control de Inventario', desc: 'Artículos, fotos, tallas y carga Excel', icon: List },
   { id: 'warehouses', label: 'Bodegas y Traslados', desc: 'Múltiples bodegas, sucursales y traslados con comprobante', icon: Package },
   { id: 'price-checker', label: 'Consultor de Precios', desc: 'Escáner rápido de precios en mostrador', icon: Tag },
@@ -874,6 +876,7 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
     const effectiveMods = resolveCompanyAllowedModules(comp.allowedModules, {
       enableOnlineSales: comp.enableOnlineSales,
       enableRestaurantModule: comp.enableRestaurantModule,
+      enableRechargesModule: comp.enableRechargesModule,
     });
     setAllowedModules(effectiveMods);
     setEnableDeliveryDvolada(
@@ -896,6 +899,7 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
     const effectiveMods = resolveCompanyAllowedModules(comp.allowedModules, {
       enableOnlineSales: comp.enableOnlineSales,
       enableRestaurantModule: comp.enableRestaurantModule,
+      enableRechargesModule: comp.enableRechargesModule,
     });
     setPermModules(effectiveMods);
     setPermDeliveryDvolada(
@@ -950,6 +954,7 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
         allowedModules: permModules,
         enableOnlineSales: hasOnlineSales,
         enableRestaurantModule: permModules.includes('restaurant'),
+        enableRechargesModule: permModules.includes('recharges'),
         enableDeliveryDvolada: permDeliveryDvolada,
         enableCreditContract: permCreditContract,
         enableDigitalSignature: permCreditContract ? permDigitalSignature : false,
@@ -996,6 +1001,36 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
       );
     } catch (err: any) {
       showToast('Error al actualizar módulo Ventas Online: ' + (err?.message || 'desconocido'), 'error');
+    }
+  };
+
+  const handleQuickToggleRechargesForClient = async (comp: CompanyTenant) => {
+    const effectiveMods = resolveCompanyAllowedModules(comp.allowedModules, {
+      enableOnlineSales: comp.enableOnlineSales,
+      enableRestaurantModule: comp.enableRestaurantModule,
+      enableRechargesModule: comp.enableRechargesModule,
+    });
+    const currentlyActive =
+      comp.enableRechargesModule !== false && effectiveMods.includes('recharges');
+    const rawNextMods: ActiveTab[] = currentlyActive
+      ? effectiveMods.filter((m) => m !== 'recharges')
+      : Array.from(new Set([...effectiveMods, 'recharges']));
+    const nextMods: ActiveTab[] = rawNextMods.length > 0 ? rawNextMods : ['sales'];
+
+    try {
+      await onSaveCompany({
+        ...comp,
+        allowedModules: nextMods,
+        enableRechargesModule: !currentlyActive,
+      });
+      showToast(
+        !currentlyActive
+          ? `📱 Módulo "Recargas Tigo y Claro" ACTIVADO para "${comp.name}"`
+          : `⚪ Módulo "Recargas Tigo y Claro" DESACTIVADO para "${comp.name}"`,
+        !currentlyActive ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      showToast('Error al actualizar módulo de Recargas: ' + (err?.message || 'desconocido'), 'error');
     }
   };
 
@@ -1518,6 +1553,7 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
         allowedModules,
         enableOnlineSales: allowedModules.includes('online-sales'),
         enableRestaurantModule: allowedModules.includes('restaurant'),
+        enableRechargesModule: allowedModules.includes('recharges'),
         enableDeliveryDvolada,
         enableCreditContract,
         enableDigitalSignature: enableCreditContract ? enableDigitalSignature : false,
@@ -2665,6 +2701,34 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
 
                     <button
                       type="button"
+                      onClick={() => handleQuickToggleRechargesForClient(comp)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                        comp.enableRechargesModule !== false &&
+                        resolveCompanyAllowedModules(comp.allowedModules, {
+                          enableOnlineSales: comp.enableOnlineSales,
+                          enableRestaurantModule: comp.enableRestaurantModule,
+                          enableRechargesModule: comp.enableRechargesModule,
+                        }).includes('recharges')
+                          ? 'bg-sky-100 text-[#00377B] border-sky-300 hover:bg-sky-200'
+                          : 'bg-slate-100 text-slate-500 border-slate-300 hover:bg-slate-200'
+                      }`}
+                      title="Activar o desactivar con 1 clic el módulo de Recargas Tigo y Claro para este cliente"
+                    >
+                      <Smartphone className="w-3 h-3" />
+                      <span>
+                        {comp.enableRechargesModule !== false &&
+                        resolveCompanyAllowedModules(comp.allowedModules, {
+                          enableOnlineSales: comp.enableOnlineSales,
+                          enableRestaurantModule: comp.enableRestaurantModule,
+                          enableRechargesModule: comp.enableRechargesModule,
+                        }).includes('recharges')
+                          ? 'Recargas Tigo/Claro: ON'
+                          : 'Recargas Tigo/Claro: OFF'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => handleQuickToggleCreditContractForClient(comp)}
                       className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
                         isStoreCreditContractEnabled(undefined, comp)
@@ -3689,6 +3753,40 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                     checked={permModules.includes('online-sales')}
                     onChange={() => handleToggleQuickPermModule('online-sales')}
                     className="rounded text-rose-600 focus:ring-rose-500 w-5 h-5 cursor-pointer shrink-0"
+                  />
+                </label>
+
+                <label
+                  className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 select-none ${
+                    permModules.includes('recharges')
+                      ? 'bg-sky-50/80 border-sky-300 text-slate-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        permModules.includes('recharges')
+                          ? 'bg-[#00377B] text-white'
+                          : 'bg-slate-200 text-slate-500'
+                      }`}
+                    >
+                      <Smartphone className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="font-black text-xs text-slate-900">
+                        Módulo Recargas Tigo y Claro (Saldos, Ventas, Gastos y Ganancias)
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Activa o desactiva el control de saldos electrónicos Tigo/Claro, ventas de recargas y paquetes, fiados, compras de saldo, gastos y ganancia neta para este cliente.
+                      </p>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={permModules.includes('recharges')}
+                    onChange={() => handleToggleQuickPermModule('recharges')}
+                    className="rounded text-[#00377B] focus:ring-[#00377B] w-5 h-5 cursor-pointer shrink-0"
                   />
                 </label>
 
@@ -4863,6 +4961,31 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                   </div>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
                     {allowedModules.includes('online-sales') ? 'Activado' : 'Oculto'}
+                  </span>
+                </label>
+
+                {/* Recargas Tigo y Claro toggle */}
+                <label
+                  className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-2 select-none text-xs ${
+                    allowedModules.includes('recharges')
+                      ? 'bg-sky-50 border-sky-300 text-slate-900'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={allowedModules.includes('recharges')}
+                      onChange={() => handleToggleFormModule('recharges')}
+                      className="rounded text-[#00377B] focus:ring-[#00377B] w-3.5 h-3.5 cursor-pointer shrink-0"
+                    />
+                    <Smartphone className="w-3.5 h-3.5 text-[#00377B] shrink-0" />
+                    <span className="font-bold">
+                      Habilitar Módulo de Recargas Tigo y Claro (Saldos, Ventas, Gastos y Ganancias)
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                    {allowedModules.includes('recharges') ? 'Activado' : 'Oculto'}
                   </span>
                 </label>
 

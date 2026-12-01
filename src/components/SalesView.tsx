@@ -262,6 +262,48 @@ export const SalesView: React.FC<SalesViewProps> = ({
       : initialSubTab
   );
   const hasAutoOpenedCollectorTabRef = useRef<boolean>(false);
+  const subTabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
+
+  const updateSubTabsScrollButtons = () => {
+    const el = subTabsScrollRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    setCanScrollTabsLeft(el.scrollLeft > 4);
+    setCanScrollTabsRight(maxScroll - el.scrollLeft > 4);
+  };
+
+  useEffect(() => {
+    const el = subTabsScrollRef.current;
+    if (!el) return;
+    updateSubTabsScrollButtons();
+    const rafId = requestAnimationFrame(updateSubTabsScrollButtons);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSubTabsScrollButtons) : null;
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', updateSubTabsScrollButtons);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', updateSubTabsScrollButtons);
+    };
+  }, [isAdminUser, storeSettings?.enableWarrantyModule, canViewCostsAndProfits, Boolean(onOpenRestaurant), activeSubTab]);
+
+  const scrollSubTabsBy = (deltaX: number) => {
+    const el = subTabsScrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: deltaX, behavior: 'smooth' });
+  };
+
+  const handleSubTabsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = subTabsScrollRef.current;
+    if (!el) return;
+    if (el.scrollWidth <= el.clientWidth) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      el.scrollLeft += e.deltaY;
+      updateSubTabsScrollButtons();
+    }
+  };
 
   const setActiveSubTab = (next: SalesSubTab) => {
     setActiveSubTabState(next);
@@ -3663,8 +3705,26 @@ export const SalesView: React.FC<SalesViewProps> = ({
               </h1>
             </div>
 
-            {/* View Switcher Tabs — Centered & balanced */}
-            <div className="flex items-center justify-start sm:justify-center lg:justify-end gap-1.5 sm:gap-2 bg-slate-100/90 p-1 sm:p-1.5 rounded-2xl border border-slate-200/80 overflow-x-auto max-w-full no-scrollbar">
+            {/* View Switcher Tabs — Smooth horizontal scroll with PC left/right arrows & mouse-wheel support */}
+            <div className="relative flex items-center gap-1 flex-1 min-w-0 max-w-full">
+              {canScrollTabsLeft && (
+                <button
+                  type="button"
+                  onClick={() => scrollSubTabsBy(-280)}
+                  title="Desplazar pestañas a la izquierda"
+                  aria-label="Desplazar pestañas a la izquierda"
+                  className="shrink-0 w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+
+              <div
+                ref={subTabsScrollRef}
+                onScroll={updateSubTabsScrollButtons}
+                onWheel={handleSubTabsWheel}
+                className="flex-1 min-w-0 flex items-center justify-start gap-1.5 sm:gap-2 bg-slate-100/90 p-1 sm:p-1.5 rounded-2xl border border-slate-200/80 overflow-x-auto scroll-smooth"
+              >
               <button
                 type="button"
                 onClick={() => setActiveSubTab('pos')}
@@ -3876,6 +3936,19 @@ export const SalesView: React.FC<SalesViewProps> = ({
                     </span>
                   </button>
                 </>
+              )}
+              </div>
+
+              {canScrollTabsRight && (
+                <button
+                  type="button"
+                  onClick={() => scrollSubTabsBy(280)}
+                  title="Ver más funciones (Caja, Cuentas por Cobrar, Gastos, Utilidad, Historial)"
+                  aria-label="Desplazar pestañas a la derecha"
+                  className="shrink-0 w-9 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
               )}
             </div>
           </div>

@@ -26,6 +26,7 @@ import {
   X,
   RotateCcw,
   UtensilsCrossed,
+  Smartphone,
 } from 'lucide-react';
 
 interface ActivityLogViewProps {
@@ -138,6 +139,12 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
           label: 'Restaurante / Mesas',
           color: 'bg-orange-50 text-orange-800 border-orange-200',
           icon: UtensilsCrossed,
+        };
+      case 'recharges':
+        return {
+          label: 'Recargas Tigo / Claro',
+          color: 'bg-sky-50 text-sky-900 border-sky-200',
+          icon: Smartphone,
         };
       case 'inventory':
         return {

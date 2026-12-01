@@ -41,7 +41,8 @@ import {
   EyeOff,
   Video,
   UtensilsCrossed,
-  Calculator
+  Calculator,
+  Smartphone
 } from 'lucide-react';
 
 interface UserManagementViewProps {
@@ -74,6 +75,12 @@ const TAB_MODULES: { id: ActiveTab; label: string; description: string; icon: Re
     label: 'Ventas Online / Live (TikTok y Redes)',
     description: 'Permite registrar pedidos de Lives/Redes, envíos, guías y control de ganancias online',
     icon: Video,
+  },
+  {
+    id: 'recharges',
+    label: 'Recargas Tigo y Claro',
+    description: 'Control de saldos electrónicos, ventas de recargas/paquetes, gastos y ganancia neta',
+    icon: Smartphone,
   },
   {
     id: 'inventory',
