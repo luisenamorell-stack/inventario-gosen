@@ -796,24 +796,106 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
     creditAccountControls,
   ]);
 
-  const filteredCreditSales = useMemo(() => {
-    const q = creditSearch.trim().toLowerCase();
-    return creditSales.filter((s) => {
+  const normalizeCreditSearchText = (value?: string | number | null): string =>
+    String(value ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const {
+    filteredCreditSales,
+    isShowingGlobalSearchFallback,
+    extraHiddenSearchMatchesCount,
+  } = useMemo(() => {
+    const normalizedQuery = normalizeCreditSearchText(creditSearch);
+    const queryTokens = normalizedQuery ? normalizedQuery.split(' ').filter(Boolean) : [];
+    const queryDigits = normalizedQuery.replace(/\D/g, '');
+
+    const matchesSearch = (
+      s: SaleRecord,
+      analytics: ReturnType<typeof getSaleCreditAnalytics>
+    ): boolean => {
+      if (queryTokens.length === 0) return true;
+
+      const safeTotal = Number(s.total) || 0;
+      const safeBalance = Number(analytics.balanceDue) || 0;
+      const itemsText = Array.isArray(s.items)
+        ? s.items.map((it) => `${it?.name || ''} ${it?.code || ''}`).join(' ')
+        : '';
+
+      const haystack = normalizeCreditSearchText(
+        [
+          s.customerName,
+          s.creditContract?.customerName,
+          s.creditContract?.customerIdentity,
+          s.customerPhone,
+          s.creditContract?.customerPhone,
+          s.customerRtn,
+          s.customerAddress,
+          s.creditContract?.customerAddress,
+          s.saleNumber,
+          s.notes,
+          analytics.controlMeta?.customerAddressOrRoute,
+          analytics.controlMeta?.customerGpsFormattedAddress,
+          analytics.controlMeta?.assignedCollectorName,
+          analytics.controlMeta?.assignedCollectorUsername,
+          analytics.controlMeta?.collectionNotes,
+          itemsText,
+          String(safeTotal),
+          safeTotal.toFixed(2),
+          String(safeBalance),
+          safeBalance.toFixed(2),
+        ].join(' ')
+      );
+
+      if (queryTokens.every((token) => haystack.includes(token))) {
+        return true;
+      }
+
+      // Also support searching phone/RTN/identity ignoring dashes and spaces
+      if (queryDigits.length >= 4) {
+        const digitsHaystack = [
+          s.customerPhone,
+          s.creditContract?.customerPhone,
+          s.customerRtn,
+          s.creditContract?.customerIdentity,
+          s.saleNumber,
+        ]
+          .map((v) => String(v || '').replace(/\D/g, ''))
+          .join(' ');
+        if (digitsHaystack.includes(queryDigits)) {
+          return true;
+        }
+      }
+
+      return false;
+    };
+
+    const allSearchMatched: SaleRecord[] = [];
+    const strictMatched: SaleRecord[] = [];
+
+    for (const s of creditSales) {
       const analytics = getSaleCreditAnalytics(s);
+      const isSearchHit = matchesSearch(s, analytics);
+      if (!isSearchHit) continue;
+
+      allSearchMatched.push(s);
 
       if (selectedCollectorFilter !== 'all') {
         const assignedUname = (analytics.controlMeta?.assignedCollectorUsername || '')
           .trim()
           .toLowerCase();
         if (selectedCollectorFilter === '__unassigned__') {
-          if (assignedUname) return false;
+          if (assignedUname) continue;
         } else if (assignedUname !== selectedCollectorFilter.toLowerCase()) {
-          return false;
+          continue;
         }
       }
 
-      if (creditFilter === 'pending' && analytics.isPaid) return false;
-      if (creditFilter === 'paid' && !analytics.isPaid) return false;
+      if (creditFilter === 'pending' && analytics.isPaid) continue;
+      if (creditFilter === 'paid' && !analytics.isPaid) continue;
       if (
         creditFilter === 'alerts' &&
         (analytics.isPaid ||
@@ -821,56 +903,36 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
             analytics.alertStatus !== 'due_today' &&
             analytics.alertStatus !== 'upcoming'))
       ) {
-        return false;
+        continue;
       }
       if (
         creditFilter === 'profit_zone' &&
         (analytics.isPaid || !analytics.isCostRecovered)
       ) {
-        return false;
+        continue;
       }
       if (
         creditFilter === 'recovering_cost' &&
         (analytics.isPaid || analytics.isCostRecovered)
       ) {
-        return false;
+        continue;
       }
 
-      if (q) {
-        const cleanAmountQuery = q.replace(/,/g, '');
-        const matchCust = (s.customerName || '').toLowerCase().includes(q);
-        const matchPhone = (s.customerPhone || '').toLowerCase().includes(q);
-        const matchRtn = (s.customerRtn || '').toLowerCase().includes(q);
-        const matchNum = (s.saleNumber || '').toLowerCase().includes(q);
-        const matchRoute = (analytics.controlMeta?.customerAddressOrRoute || '')
-          .toLowerCase()
-          .includes(q);
-        const matchCollector = (analytics.controlMeta?.assignedCollectorName || '')
-          .toLowerCase()
-          .includes(q);
-        const matchAmount =
-          String(s.total).includes(cleanAmountQuery) ||
-          s.total.toFixed(2).includes(cleanAmountQuery) ||
-          String(analytics.balanceDue).includes(cleanAmountQuery);
-        const matchItem = (s.items || []).some(
-          (it) =>
-            it.name.toLowerCase().includes(q) ||
-            it.code.toLowerCase().includes(q)
-        );
-        if (
-          !matchCust &&
-          !matchPhone &&
-          !matchRtn &&
-          !matchNum &&
-          !matchRoute &&
-          !matchCollector &&
-          !matchAmount &&
-          !matchItem
-        )
-          return false;
-      }
-      return true;
-    });
+      strictMatched.push(s);
+    }
+
+    const fallbackActive =
+      Boolean(normalizedQuery) && strictMatched.length === 0 && allSearchMatched.length > 0;
+    const extraHidden =
+      Boolean(normalizedQuery) && !fallbackActive
+        ? Math.max(0, allSearchMatched.length - strictMatched.length)
+        : 0;
+
+    return {
+      filteredCreditSales: fallbackActive ? allSearchMatched : strictMatched,
+      isShowingGlobalSearchFallback: fallbackActive,
+      extraHiddenSearchMatchesCount: extraHidden,
+    };
   }, [
     creditSales,
     creditSearch,
@@ -4985,14 +5047,26 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
           <div className="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5 sm:gap-3">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 min-w-0">
               <div className="relative flex-1 w-full xl:max-w-md min-w-0">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="Buscar cliente, teléfono, ruta o factura..."
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="Buscar cliente por nombre, teléfono, ruta o factura..."
                   value={creditSearch}
                   onChange={(e) => setCreditSearch(e.target.value)}
-                  className="w-full min-h-[42px] sm:min-h-0 pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  className="w-full min-h-[42px] sm:min-h-0 pl-10 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
+                {creditSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCreditSearch('')}
+                    aria-label="Limpiar búsqueda"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               {isAdminSession && collaboratorUsers.length > 0 && (
@@ -5128,29 +5202,103 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
             </div>
           </div>
 
+          {/* Active Search Feedback & Cross-Filter Fallback Banner */}
+          {creditSearch.trim() && filteredCreditSales.length > 0 && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                isShowingGlobalSearchFallback
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <span className="font-semibold">
+                {isShowingGlobalSearchFallback ? (
+                  <>
+                    Mostrando <strong>{filteredCreditSales.length}</strong> cuenta(s) encontradas para{' '}
+                    <strong>“{creditSearch.trim()}”</strong> en todas las cuentas (incluyendo pagadas u otros filtros).
+                  </>
+                ) : (
+                  <>
+                    Se encontraron <strong>{filteredCreditSales.length}</strong> cuenta(s) para{' '}
+                    <strong>“{creditSearch.trim()}”</strong>.
+                  </>
+                )}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {extraHiddenSearchMatchesCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreditFilter('all');
+                      setSelectedCollectorFilter('all');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] cursor-pointer"
+                  >
+                    Ver también {extraHiddenSearchMatchesCount} en Todas / Pagadas
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCreditSearch('')}
+                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
+                >
+                  Limpiar búsqueda
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ==================== CREDIT ACCOUNTS / ROUTE CARDS LIST ==================== */}
           {filteredCreditSales.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center text-slate-400">
               <Users className="w-11 h-11 sm:w-12 sm:h-12 mx-auto mb-2 text-slate-300 stroke-1" />
               <p className="font-bold text-slate-700 text-sm sm:text-base">
-                No hay cuentas por cobrar en esta vista
+                {creditSearch.trim()
+                  ? `No se encontraron cuentas para “${creditSearch.trim()}”`
+                  : 'No hay cuentas por cobrar en esta vista'}
               </p>
               <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto leading-relaxed">
-                Para registrar una deuda nueva o ingresar una venta al crédito anterior con historial de abonos previos, presiona{' '}
-                <strong>"Crear Deuda a Cliente"</strong> o{' '}
-                <strong>"Ingresar Crédito con Abonos Previos"</strong> arriba.
+                {creditSearch.trim() ? (
+                  <>
+                    Verifica el nombre, teléfono o número de factura buscado, o limpia la búsqueda para ver todas las cuentas.
+                  </>
+                ) : (
+                  <>
+                    Para registrar una deuda nueva o ingresar una venta al crédito anterior con historial de abonos previos, presiona{' '}
+                    <strong>"Crear Deuda a Cliente"</strong> o{' '}
+                    <strong>"Ingresar Crédito con Abonos Previos"</strong> arriba.
+                  </>
+                )}
               </p>
-              {isAdminSession && onRecordSale && (
+              {creditSearch.trim() ? (
                 <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
                   <button
                     type="button"
-                    onClick={() => openCreateDebtModal('historical')}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    onClick={() => {
+                      setCreditSearch('');
+                      setCreditFilter('all');
+                      setSelectedCollectorFilter('all');
+                    }}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                   >
-                    <History className="w-4 h-4 shrink-0" />
-                    <span>Ingresar Crédito con Abonos Previos</span>
+                    <X className="w-4 h-4 shrink-0" />
+                    <span>Limpiar búsqueda y ver todas</span>
                   </button>
                 </div>
+              ) : (
+                isAdminSession &&
+                onRecordSale && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+                    <button
+                      type="button"
+                      onClick={() => openCreateDebtModal('historical')}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <History className="w-4 h-4 shrink-0" />
+                      <span>Ingresar Crédito con Abonos Previos</span>
+                    </button>
+                  </div>
+                )
               )}
             </div>
           ) : (
