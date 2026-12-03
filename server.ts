@@ -632,6 +632,46 @@ app.get('/api/maps/reverse-geocode', async (req, res) => {
     }
   }
 
+  // Free OpenStreetMap Nominatim reverse-geocode fallback (no API key required)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+      String(lat)
+    )}&lon=${encodeURIComponent(String(lng))}&accept-language=es&zoom=18&addressdetails=1`;
+    const nomResp = await fetch(nomUrl, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'InventarioGosenPOS/1.0 (contact@tiendagosen.hn)',
+        Accept: 'application/json',
+      },
+    }).finally(() => clearTimeout(timer));
+
+    if (nomResp.ok) {
+      const nomData: any = await nomResp.json();
+      const addr = nomData?.address || {};
+      const parts = [
+        addr.road || addr.pedestrian || addr.footway,
+        addr.house_number ? `#${addr.house_number}` : '',
+        addr.neighbourhood || addr.suburb || addr.quarter || addr.residential || addr.hamlet,
+        addr.city || addr.town || addr.village || addr.municipality,
+        addr.state,
+      ].filter(Boolean);
+      const formatted = parts.length > 0 ? parts.join(', ') : String(nomData?.display_name || '');
+      if (formatted) {
+        return res.json({
+          ok: true,
+          formattedAddress: formatted,
+          placeId: String(nomData?.place_id || ''),
+          plusCode: '',
+          source: 'openstreetmap-nominatim',
+        });
+      }
+    }
+  } catch (err: any) {
+    console.warn('Nominatim reverse geocoding warning:', err?.message || err);
+  }
+
   return res.json({
     ok: true,
     formattedAddress: `Ubicación GPS (${lat.toFixed(6)}, ${lng.toFixed(6)})`,
@@ -639,6 +679,57 @@ app.get('/api/maps/reverse-geocode', async (req, res) => {
     plusCode: '',
     source: 'coordinates',
   });
+});
+
+// Place / address search endpoint powered by OpenStreetMap Nominatim (no API key required)
+app.get('/api/maps/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const countrycodes = String(req.query.countrycodes || 'hn').trim().toLowerCase();
+  if (!q || q.length < 2) {
+    return res.json({ ok: true, results: [] });
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const searchUrl = new URL('https://nominatim.openstreetmap.org/search');
+    searchUrl.searchParams.set('format', 'jsonv2');
+    searchUrl.searchParams.set('q', q);
+    searchUrl.searchParams.set('limit', '6');
+    searchUrl.searchParams.set('addressdetails', '1');
+    searchUrl.searchParams.set('accept-language', 'es');
+    if (countrycodes && countrycodes !== 'all') {
+      searchUrl.searchParams.set('countrycodes', countrycodes);
+    }
+
+    const resp = await fetch(searchUrl.toString(), {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'InventarioGosenPOS/1.0 (contact@tiendagosen.hn)',
+        Accept: 'application/json',
+      },
+    }).finally(() => clearTimeout(timer));
+
+    if (!resp.ok) {
+      return res.json({ ok: true, results: [] });
+    }
+
+    const rawList: any = await resp.json();
+    const results = (Array.isArray(rawList) ? rawList : [])
+      .map((item: any) => ({
+        lat: Number(item.lat),
+        lng: Number(item.lon),
+        displayName: String(item.display_name || ''),
+        name: String(item.name || ''),
+        type: String(item.type || ''),
+      }))
+      .filter((r) => !Number.isNaN(r.lat) && !Number.isNaN(r.lng));
+
+    return res.json({ ok: true, results });
+  } catch (err: any) {
+    console.warn('Nominatim search warning:', err?.message || err);
+    return res.json({ ok: true, results: [] });
+  }
 });
 
 // Helper for multi-model AI content generation
