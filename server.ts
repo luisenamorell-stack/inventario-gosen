@@ -3186,51 +3186,183 @@ app.get('/api/security/events', requireAuthSession, (req, res) => {
 });
 
 // ============================================================================
-// PUBLIC CATALOG ENDPOINT (Safe read-only subset for ?catalogo=1 without login)
+// PUBLIC CATALOG ENDPOINT (Safe lightweight read-only subset for ?catalogo=1)
 // ============================================================================
-app.get('/api/public/catalog', (req, res) => {
-  const slug = normalizeServerCompanySlug(String(req.query.empresa || req.query.companyId || 'gosen'));
+async function ensureTenantSettingsFromFirestoreRest(slug: string): Promise<void> {
+  const { projectId, firestoreDatabaseId, apiKey: fbKey } = FIREBASE_SERVER_CONFIG;
+  if (!projectId || !firestoreDatabaseId) return;
   const tenant = getTenantStore(slug);
+  if (tenant.settings && tenant.settings.storeName && tenant.settings.updatedAt) return;
+
+  const docIds =
+    slug === 'gosen'
+      ? ['store_profile']
+      : isServerGyGAlias(slug)
+      ? ['store_profile_tiendagyg', 'store_profile_comercial-gyg', 'store_profile_comercialgyg']
+      : [`store_profile_${slug}`];
+
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/settings`;
+  const keyQs = fbKey ? `?key=${encodeURIComponent(fbKey)}` : '';
+
+  for (const docId of docIds) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const resp = await fetch(`${base}/${encodeURIComponent(docId)}${keyQs}`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const docJson: any = await resp.json();
+      const parsed = parseFirestoreRestDoc(docJson);
+      if (parsed && parsed.data) {
+        tenant.settings = {
+          ...(tenant.settings || {}),
+          ...parsed.data,
+          companyId: slug,
+        };
+        return;
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+}
+
+app.get('/api/public/catalog/image', async (req, res) => {
+  const slug = normalizeServerCompanySlug(String(req.query.empresa || req.query.companyId || 'gosen'));
+  const rawCode = String(req.query.code || '').trim();
+  const slot = String(req.query.slot || '1') === '2' ? 'img2' : 'img';
+  if (!rawCode) {
+    return res.status(400).end();
+  }
+
+  let tenant = getTenantStore(slug);
+  if (Object.keys(tenant.inventory || {}).length === 0) {
+    await hydrateTenantDataFromFirestoreRest(slug, false).catch(() => {});
+    tenant = getTenantStore(slug);
+  }
+
+  const codeKey = rawCode.toLowerCase();
+  let product = tenant.inventory?.[codeKey];
+  if (!product) {
+    product = Object.values(tenant.inventory || {}).find(
+      (p: any) => String(p?.code || '').trim().toLowerCase() === codeKey
+    );
+  }
+
+  const rawImg = String(product?.[slot] || '').trim();
+  if (!rawImg) {
+    return res.status(404).end();
+  }
+
+  if (rawImg.startsWith('data:image/')) {
+    const match = rawImg.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif|avif));base64,(.+)$/i);
+    if (!match) {
+      return res.status(404).end();
+    }
+    const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    try {
+      const buf = Buffer.from(match[2], 'base64');
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res.setHeader('Content-Length', String(buf.length));
+      return res.status(200).send(buf);
+    } catch {
+      return res.status(500).end();
+    }
+  }
+
+  if (rawImg.startsWith('https://') || rawImg.startsWith('http://') || rawImg.startsWith('/')) {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.redirect(302, rawImg);
+  }
+
+  return res.status(404).end();
+});
+
+app.get('/api/public/catalog', async (req, res) => {
+  const slug = normalizeServerCompanySlug(String(req.query.empresa || req.query.companyId || 'gosen'));
+  let tenant = getTenantStore(slug);
+
+  // Ensure any SaaS tenant (not only gosen/tiendagyg) is hydrated from Firestore on demand
+  const needsHydration =
+    Object.keys(tenant.inventory || {}).length === 0 || !tenant.settings?.storeName;
+  if (needsHydration) {
+    await Promise.allSettled([
+      hydrateTenantDataFromFirestoreRest(slug, false),
+      ensureTenantSettingsFromFirestoreRest(slug),
+    ]);
+    tenant = getTenantStore(slug);
+  } else if (!tenant.settings?.storeLocations && !tenant.settings?.bankAccounts) {
+    await ensureTenantSettingsFromFirestoreRest(slug).catch(() => {});
+  }
+
   const comp = syncDbMemory.companies[slug];
   const rawSettings = tenant.settings || {};
 
   const safeSettings = {
     companyId: slug,
-    storeName: rawSettings.storeName || comp?.name || (slug === 'gosen' ? 'Tienda Gosén' : slug.toUpperCase()),
+    storeName:
+      rawSettings.storeName ||
+      comp?.name ||
+      (slug === 'gosen' ? 'Tienda Gosén' : slug.toUpperCase()),
     tagline: rawSettings.tagline || comp?.tagline || 'Catálogo de productos',
     logoUrl: rawSettings.logoUrl || comp?.logoUrl || (slug === 'gosen' ? '/store-logo.jpg' : ''),
     phone: rawSettings.phone || comp?.phone || '',
     address: rawSettings.address || comp?.address || '',
     whatsappOrderPhone: rawSettings.whatsappOrderPhone || rawSettings.phone || comp?.phone || '',
     catalogWelcomeMsg: rawSettings.catalogWelcomeMsg || '',
-    enableDeliveryDvolada: rawSettings.enableDeliveryDvolada ?? comp?.enableDeliveryDvolada ?? slug === 'gosen',
+    enableDeliveryDvolada:
+      rawSettings.enableDeliveryDvolada ?? comp?.enableDeliveryDvolada ?? slug === 'gosen',
     bankAccounts: Array.isArray(rawSettings.bankAccounts) ? rawSettings.bankAccounts : [],
-    locations: Array.isArray(rawSettings.locations) ? rawSettings.locations : [],
+    storeLocations: Array.isArray(rawSettings.storeLocations)
+      ? rawSettings.storeLocations
+      : Array.isArray(rawSettings.locations)
+      ? rawSettings.locations
+      : [],
     showLocationsInCatalog: rawSettings.showLocationsInCatalog !== false,
     catalogAccentColor: rawSettings.catalogAccentColor || undefined,
-    catalogThemeMode: rawSettings.catalogThemeMode || undefined,
+    catalogHeaderBg: rawSettings.catalogHeaderBg || undefined,
   };
 
-  const items = cleanAndDeduplicateTenantInventory(tenant).map((p: any) => ({
-    id: p.id,
-    companyId: slug,
-    code: p.code,
-    name: p.name,
-    category: p.category || 'Otros',
-    size: p.size || '',
-    color: p.color || '',
-    colors: Array.isArray(p.colors) ? p.colors : undefined,
-    colorStocks:
-      p.colorStocks && typeof p.colorStocks === 'object' ? p.colorStocks : undefined,
-    price: Number(p.price) || 0,
-    discount: p.discount !== undefined ? Number(p.discount) : undefined,
-    discountType: p.discountType,
-    discountValue: p.discountValue !== undefined ? Number(p.discountValue) : undefined,
-    stock: Number(p.stock) || 0,
-    img: p.img || '',
-    img2: p.img2 || undefined,
-  }));
+  const toLightweightImageUrl = (rawVal: any, code: string, slot: 1 | 2): string => {
+    const val = String(rawVal || '').trim();
+    if (!val) return '';
+    // Keep external/static URLs directly, convert bulky inline base64 into lightweight lazy endpoint URLs
+    if (val.startsWith('data:image/')) {
+      return `/api/public/catalog/image?empresa=${encodeURIComponent(slug)}&code=${encodeURIComponent(code)}&slot=${slot}`;
+    }
+    return val;
+  };
 
+  const items = cleanAndDeduplicateTenantInventory(tenant).map((p: any) => {
+    const code = String(p.code || '').trim();
+    const imgUrl = toLightweightImageUrl(p.img, code, 1);
+    const img2Url = toLightweightImageUrl(p.img2, code, 2);
+    return {
+      id: p.id,
+      companyId: slug,
+      code,
+      name: p.name,
+      category: p.category || 'Otros',
+      size: p.size || '',
+      color: p.color || '',
+      colors: Array.isArray(p.colors) ? p.colors : undefined,
+      colorStocks:
+        p.colorStocks && typeof p.colorStocks === 'object' ? p.colorStocks : undefined,
+      price: Number(p.price) || 0,
+      discount: p.discount !== undefined ? Number(p.discount) : undefined,
+      discountType: p.discountType,
+      discountValue: p.discountValue !== undefined ? Number(p.discountValue) : undefined,
+      stock: Number(p.stock) || 0,
+      img: imgUrl,
+      img2: img2Url || undefined,
+    };
+  });
+
+  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
   return res.json({
     ok: true,
     companyId: slug,

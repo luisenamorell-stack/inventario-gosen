@@ -9,6 +9,7 @@ import {
 import {
   getProductStockInWarehouse,
   getDefaultWarehousesForStore,
+  findProductByCodeInCloud,
 } from '../firebase/firestoreService';
 import { playSound } from '../utils/audio';
 import { AdaptiveImage } from './AdaptiveImage';
@@ -50,20 +51,27 @@ interface PriceCheckerTabProps {
   inventory: Product[];
   warehousesData?: StoreWarehousesData;
   storeSettings?: StoreSettings;
+  companyId?: string;
   hasWarehousesModule?: boolean;
   canUseCreditCalculator?: boolean;
   canViewCostPrice?: boolean;
   canSendToPos?: boolean;
+  onProductFoundInCloud?: (product: Product) => void;
   onSendToPosCredit?: (handoff: PriceCheckerCreditHandoff) => void;
   showToast: (message: string, type: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
 const normalizeText = (text: string) =>
-  text
+  String(text || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
+
+const normalizeCodeCompact = (text: string) =>
+  normalizeText(text).replace(/[\s\-_./]+/g, '');
+
+const stripLeadingZeros = (text: string) => text.replace(/^0+(?=\d)/, '');
 
 const CREDIT_MARKUP_STORAGE_KEY = 'price_checker_credit_markup_pct';
 
@@ -84,10 +92,12 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
   inventory,
   warehousesData,
   storeSettings,
+  companyId,
   hasWarehousesModule = true,
   canUseCreditCalculator = false,
   canViewCostPrice = false,
   canSendToPos = false,
+  onProductFoundInCloud,
   onSendToPosCredit,
   showToast,
 }) => {
@@ -95,7 +105,10 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [searchedCode, setSearchedCode] = useState<string | null>(null);
   const [isCameraActive, setIsCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [isCloudSearching, setIsCloudSearching] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const cloudLookupSeqRef = useRef<number>(0);
   const [defaultCreditMarkupPct, setDefaultCreditMarkupPct] = useState<number>(() =>
     loadDefaultCreditMarkupPct()
   );
@@ -209,48 +222,110 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
     }, 80);
   };
 
-  // Live suggestions matching by SKU/code or Product Name
+  // Live suggestions matching by SKU/code (strictly prioritized) or Product Name
   const matchingSuggestions = useMemo(() => {
     const query = normalizeText(inputCode);
-    if (!query) return [];
+    const qCompact = normalizeCodeCompact(inputCode);
+    const qNoZero = stripLeadingZeros(qCompact);
+    if (!query && !qCompact) return [];
 
-    return inventory
-      .filter((item) => {
-        const codeNorm = normalizeText(item.code || '');
-        const nameNorm = normalizeText(item.name || '');
-        const catNorm = normalizeText(item.category || '');
-        const sizeNorm = normalizeText(item.size || '');
-        const combinedNorm = `${nameNorm} ${sizeNorm} ${codeNorm}`;
+    const queryTerms = query.split(/\s+/).filter(Boolean);
 
-        return (
-          codeNorm.includes(query) ||
-          nameNorm.includes(query) ||
-          catNorm.includes(query) ||
-          combinedNorm.includes(query)
-        );
-      })
+    const scored: Array<{ item: Product; score: number }> = [];
+    for (const item of inventory) {
+      const codeNorm = normalizeText(item.code || '');
+      const codeCompact = normalizeCodeCompact(item.code || '');
+      const codeNoZero = stripLeadingZeros(codeCompact);
+      const docCodePart =
+        item.id && item.id.includes('__')
+          ? normalizeCodeCompact(item.id.split('__').slice(1).join('__'))
+          : '';
+      const nameNorm = normalizeText(item.name || '');
+      const catNorm = normalizeText(item.category || '');
+      const sizeNorm = normalizeText(item.size || '');
+      const combinedNorm = `${codeNorm} ${codeCompact} ${nameNorm} ${sizeNorm} ${catNorm}`;
+
+      let score = 0;
+
+      if (codeNorm === query || (qCompact && (codeCompact === qCompact || docCodePart === qCompact))) {
+        score = 1000;
+      } else if (
+        qNoZero &&
+        qNoZero.length >= 2 &&
+        (codeNoZero === qNoZero || codeCompact.endsWith(qNoZero))
+      ) {
+        score = 900;
+      } else if (
+        codeNorm.startsWith(query) ||
+        (qCompact && (codeCompact.startsWith(qCompact) || docCodePart.startsWith(qCompact)))
+      ) {
+        score = 800;
+      } else if (
+        codeNorm.includes(query) ||
+        (qCompact && (codeCompact.includes(qCompact) || docCodePart.includes(qCompact)))
+      ) {
+        score = 700;
+      } else if (nameNorm === query) {
+        score = 500;
+      } else if (nameNorm.startsWith(query)) {
+        score = 400;
+      } else if (
+        nameNorm.includes(query) ||
+        catNorm.includes(query) ||
+        combinedNorm.includes(query) ||
+        (queryTerms.length > 1 && queryTerms.every((t) => combinedNorm.includes(t)))
+      ) {
+        score = 200;
+      }
+
+      if (score > 0) {
+        scored.push({ item, score });
+      }
+    }
+
+    return scored
       .sort((a, b) => {
-        const q = query;
-        const aCode = normalizeText(a.code || '');
-        const bCode = normalizeText(b.code || '');
-        const aName = normalizeText(a.name || '');
-        const bName = normalizeText(b.name || '');
-
-        // Prioritize exact code match, then startsWith code/name
-        if (aCode === q && bCode !== q) return -1;
-        if (bCode === q && aCode !== q) return 1;
-        if (aCode.startsWith(q) && !bCode.startsWith(q)) return -1;
-        if (bCode.startsWith(q) && !aCode.startsWith(q)) return 1;
-        if (aName.startsWith(q) && !bName.startsWith(q)) return -1;
-        if (bName.startsWith(q) && !aName.startsWith(q)) return 1;
-        return a.name.localeCompare(b.name);
+        if (b.score !== a.score) return b.score - a.score;
+        return String(a.item.name || '').localeCompare(String(b.item.name || ''), 'es', {
+          sensitivity: 'base',
+        });
       })
-      .slice(0, 8);
+      .slice(0, 15)
+      .map((entry) => entry.item);
   }, [inventory, inputCode]);
 
-  // Close suggestions dropdown on outside click
+  // Automatic debounced live cloud lookup while typing a code on Android that hasn't arrived in local cache yet
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
+    const raw = inputCode.trim();
+    if (!showSuggestions || raw.length < 2 || matchingSuggestions.length > 0) {
+      setIsCloudSearching(false);
+      return;
+    }
+
+    const seq = ++cloudLookupSeqRef.current;
+    const timer = setTimeout(async () => {
+      setIsCloudSearching(true);
+      try {
+        const cloudMatch = await findProductByCodeInCloud(raw, companyId);
+        if (seq !== cloudLookupSeqRef.current) return;
+        if (cloudMatch && onProductFoundInCloud) {
+          onProductFoundInCloud(cloudMatch);
+        }
+      } finally {
+        if (seq === cloudLookupSeqRef.current) {
+          setIsCloudSearching(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [inputCode, showSuggestions, matchingSuggestions.length, companyId, onProductFoundInCloud]);
+
+  // Close suggestions dropdown on outside tap/click (Android touch-friendly)
+  useEffect(() => {
+    const handleClickOutside = (event: Event) => {
       if (
         searchContainerRef.current &&
         !searchContainerRef.current.contains(event.target as Node)
@@ -259,7 +334,11 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
   }, []);
 
   const handleSelectSuggestion = (product: Product) => {
@@ -274,26 +353,40 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
     scrollToResultCard();
   };
 
-  const handleSearch = (queryToSearch: string, isVariantSwitch = false) => {
+  const handleSearch = async (queryToSearch: string, isVariantSwitch = false) => {
     const raw = queryToSearch.trim();
     const normQuery = normalizeText(raw);
-    if (!normQuery) return;
+    const compactQuery = normalizeCodeCompact(raw);
+    const noZeroQuery = stripLeadingZeros(compactQuery);
+    if (!normQuery && !compactQuery) return;
 
     const currentInventory = inventoryRef.current;
 
-    // 1. Exact SKU/Code or Name-Size match first (ideal for barcode scanners & variant buttons)
+    // 1. Exact SKU/Code (including space/hyphen/leading-zero tolerance) or Name-Size match first
     let found = currentInventory.find(
       (i) =>
         normalizeText(i.code) === normQuery ||
+        (compactQuery && normalizeCodeCompact(i.code) === compactQuery) ||
+        (noZeroQuery &&
+          noZeroQuery.length >= 2 &&
+          stripLeadingZeros(normalizeCodeCompact(i.code)) === noZeroQuery) ||
         (i.size && normalizeText(`${i.name}-${i.size}`) === normQuery) ||
         normalizeText(i.name) === normQuery
     );
 
-    // 2. Fallback to partial SKU or Product Name match
+    // 2. Partial SKU/Code match BEFORE partial Product Name match
     if (!found) {
       found = currentInventory.find(
         (i) =>
           normalizeText(i.code).includes(normQuery) ||
+          (compactQuery && normalizeCodeCompact(i.code).includes(compactQuery))
+      );
+    }
+
+    // 3. Fallback to partial Product Name match
+    if (!found) {
+      found = currentInventory.find(
+        (i) =>
           normalizeText(i.name).includes(normQuery) ||
           normalizeText(`${i.name} ${i.size || ''}`).includes(normQuery)
       );
@@ -301,6 +394,25 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
 
     setSearchedCode(raw);
     setShowSuggestions(false);
+
+    // 4. Instant live Firestore cloud lookup if code wasn't in local cache yet (e.g. newly created/edited on PC!)
+    if (!found && !isVariantSwitch) {
+      const seq = ++cloudLookupSeqRef.current;
+      setIsCloudSearching(true);
+      try {
+        const cloudMatch = await findProductByCodeInCloud(raw, companyId);
+        if (seq === cloudLookupSeqRef.current && cloudMatch) {
+          found = cloudMatch;
+          if (onProductFoundInCloud) {
+            onProductFoundInCloud(cloudMatch);
+          }
+        }
+      } finally {
+        if (seq === cloudLookupSeqRef.current) {
+          setIsCloudSearching(false);
+        }
+      }
+    }
 
     if (found) {
       if (!isVariantSwitch) {
@@ -325,13 +437,28 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
       if (isCameraActive) {
         stopScanner();
       }
-      handleSearch(inputCode);
+      void handleSearch(inputCode);
       setInputCode('');
     }
   };
 
   // Camera Scanner
   const startScanner = async () => {
+    setCameraError(null);
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      const msg =
+        'Este navegador o dispositivo no permite acceso a la cámara. Puedes usar un lector USB o escribir el código manualmente.';
+      setCameraError(msg);
+      showToast(msg, 'warning');
+      inputRef.current?.focus();
+      return;
+    }
+
     try {
       if (scannerRef.current) {
         await stopScanner();
@@ -351,23 +478,57 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
         aspectRatio: 1.0,
       };
 
-      await html5QrCode.start(
-        { facingMode: 'environment' },
-        config,
-        async (decodedText) => {
-          if (scannerRef.current && scannerRef.current.getState() === Html5QrcodeScannerState.SCANNING) {
-            // Immediately stop and close the camera so the user sees the scanned product right away
-            await stopScanner();
-            handleSearch(decodedText);
-          }
-        },
-        () => {}
-      );
-    } catch (err) {
-      console.error('Error starting price scanner:', err);
-      showToast('No se pudo acceder a la cámara.', 'error');
+      const onScanSuccess = async (decodedText: string) => {
+        if (scannerRef.current && scannerRef.current.getState() === Html5QrcodeScannerState.SCANNING) {
+          // Immediately stop and close the camera so the user sees the scanned product right away
+          await stopScanner();
+          handleSearch(decodedText);
+        }
+      };
+
+      try {
+        await html5QrCode.start({ facingMode: 'environment' }, config, onScanSuccess, () => {});
+      } catch (primaryErr: unknown) {
+        const primaryMsg = String(
+          primaryErr instanceof Error ? primaryErr.message : primaryErr || ''
+        ).toLowerCase();
+        const isConstraintOrNotFound =
+          primaryMsg.includes('overconstrained') ||
+          primaryMsg.includes('notfound') ||
+          primaryMsg.includes('requested device not found') ||
+          primaryMsg.includes('could not start video source');
+
+        if (!isConstraintOrNotFound) {
+          throw primaryErr;
+        }
+        // Fallback to front/default webcam on laptops and desktops without a rear camera
+        await html5QrCode.start({ facingMode: 'user' }, config, onScanSuccess, () => {});
+      }
+    } catch (err: unknown) {
+      const errText = String(err instanceof Error ? err.message : err || '');
+      const lower = errText.toLowerCase();
+      const isPermissionDenied =
+        lower.includes('notallowederror') ||
+        lower.includes('permission denied') ||
+        lower.includes('permission dismissed') ||
+        lower.includes('not allowed');
+      const isNotFound =
+        lower.includes('notfounderror') ||
+        lower.includes('requested device not found') ||
+        lower.includes('no camera');
+
+      const friendlyMessage = isPermissionDenied
+        ? 'Permiso de cámara denegado. Habilita la cámara en el icono del candado de tu navegador o busca el código manualmente.'
+        : isNotFound
+        ? 'No se detectó ninguna cámara en este dispositivo. Puedes buscar escribiendo el código o con lector USB.'
+        : 'No se pudo iniciar la cámara en este momento. Puedes escribir el código o nombre del artículo abajo.';
+
+      console.warn('Price scanner unavailable:', errText);
+      setCameraError(friendlyMessage);
+      showToast(friendlyMessage, 'warning');
       setIsCameraActive(false);
       scannerRef.current = null;
+      inputRef.current?.focus();
     }
   };
 
@@ -455,7 +616,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
 
           {/* Activate Camera Button */}
           {!isCameraActive && (
-            <div className="text-center w-full mb-5 mt-2">
+            <div className="text-center w-full mb-5 mt-2 space-y-2.5">
               <button
                 onClick={startScanner}
                 className="px-6 py-3 bg-slate-800 text-white rounded-xl font-medium hover:bg-slate-700 transition-colors shadow-sm flex items-center gap-2.5 mx-auto cursor-pointer text-sm"
@@ -463,6 +624,20 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                 <Camera className="w-4 h-4 text-emerald-400" />
                 <span>Usar Cámara del Dispositivo</span>
               </button>
+              {cameraError && (
+                <div className="max-w-md mx-auto bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl px-3.5 py-2.5 flex items-start gap-2 text-left">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span className="flex-1 leading-relaxed">{cameraError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setCameraError(null)}
+                    className="text-amber-500 hover:text-amber-700 cursor-pointer shrink-0"
+                    aria-label="Cerrar aviso de cámara"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -474,7 +649,13 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
               </span>
               <input
                 ref={inputRef}
-                type="text"
+                type="search"
+                inputMode="search"
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="characters"
+                spellCheck={false}
                 value={inputCode}
                 onFocus={() => setShowSuggestions(true)}
                 onChange={(e) => {
@@ -617,6 +798,11 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                       </div>
                     );
                   })
+                ) : isCloudSearching ? (
+                  <div className="px-4 py-3 text-xs text-blue-600 font-medium flex items-center justify-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Buscando "{inputCode.trim()}" en la nube...</span>
+                  </div>
                 ) : (
                   <div className="px-4 py-3 text-xs text-slate-500 text-center">
                     No hay coincidencias para "{inputCode}"

@@ -193,7 +193,10 @@ import {
   setBackendSessionAuthenticated,
   getAuthHeaders,
   setAuthToken,
-  fetchPublicCatalogFromHub,
+  fetchPublicCatalogFast,
+  fetchSyncStateFromCloud,
+  fetchInventoryDeltaFromCloud,
+  flushPendingInventoryToFirestore,
   HASHED_PASSWORD_MASK,
   isMaskedOrHashedPassword,
 } from './firebase/firestoreService';
@@ -260,16 +263,19 @@ export const App: React.FC = () => {
   });
   const [expiryBannerDismissedToday, setExpiryBannerDismissedToday] = useState<boolean>(false);
 
-  // Public Customer Catalog Mode Detection (?catalogo=1)
+  // Public Customer Catalog Mode Detection (?catalogo=1 or /catalogo/<slug>)
   const [isPublicCatalogMode, setIsPublicCatalogMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const search = window.location.search.toLowerCase();
     const hash = window.location.hash.toLowerCase();
+    const pathname = window.location.pathname.toLowerCase();
     return (
       search.includes('catalogo') ||
       search.includes('catalog') ||
       hash.includes('catalogo') ||
-      hash.includes('catalog')
+      hash.includes('catalog') ||
+      pathname.startsWith('/catalogo') ||
+      pathname.startsWith('/catalog')
     );
   });
 
@@ -285,6 +291,7 @@ export const App: React.FC = () => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
     const hash = window.location.hash.toLowerCase();
+    const pathname = window.location.pathname.toLowerCase();
     if (
       params.get('ventas') === '1' ||
       params.get('landing') === '1' ||
@@ -293,13 +300,18 @@ export const App: React.FC = () => {
       return true;
     }
     const hasCompanyParam = Boolean(
-      params.get('empresa') || params.get('tienda') || params.get('cliente')
+      params.get('empresa') ||
+        params.get('tienda') ||
+        params.get('cliente') ||
+        /^\/(?:catalogo|catalog|tienda)\/[^/?#]+/i.test(pathname)
     );
     const hasCatalogParam =
       window.location.search.toLowerCase().includes('catalogo') ||
       window.location.search.toLowerCase().includes('catalog') ||
       hash.includes('catalogo') ||
-      hash.includes('catalog');
+      hash.includes('catalog') ||
+      pathname.startsWith('/catalogo') ||
+      pathname.startsWith('/catalog');
     const hasSaaSParam =
       params.get('saas') === '1' ||
       params.get('saas') === 'true' ||
@@ -309,6 +321,8 @@ export const App: React.FC = () => {
   });
 
   const [isAdminPreviewMode, setIsAdminPreviewMode] = useState<boolean>(false);
+  const [catalogUsesLazyImages, setCatalogUsesLazyImages] = useState<boolean>(false);
+  const [catalogReloadNonce, setCatalogReloadNonce] = useState<number>(0);
 
   // Application Data State — Initialized immediately from localStorage cache (0 reads on paint)
   const [inventory, setInventory] = useState<Product[]>(() => {
@@ -1081,28 +1095,26 @@ export const App: React.FC = () => {
     const initCoreData = async () => {
       setIsSyncing(true);
       try {
-        if (isPublicCatalogMode && !isAuthenticated) {
-          const [hubCatalog, settings, invResult, globalCfg] = await Promise.all([
-            fetchPublicCatalogFromHub(activeCompanyId),
-            fetchStoreSettingsOnce(activeCompanyId),
-            fetchInventorySmart(false, activeCompanyId),
+        if (isPublicCatalogMode) {
+          const [fastCatalogRes, globalCfgRes] = await Promise.allSettled([
+            fetchPublicCatalogFast(activeCompanyId),
             fetchSaaSGlobalConfigOnce(),
           ]);
           if (!isMounted) return;
-          const mergedPublicSettings: StoreSettings = {
-            ...settings,
-            ...(hubCatalog?.storeSettings || {}),
-          };
-          setStoreSettings(mergedPublicSettings);
-          setCachedStoreSettings(mergedPublicSettings, activeCompanyId);
-          if (hubCatalog?.items && hubCatalog.items.length > 0 && invResult.items.length === 0) {
-            setInventory(hubCatalog.items);
-          } else if (invResult.items.length > 0) {
-            setInventory(invResult.items);
+
+          if (fastCatalogRes.status === 'fulfilled' && fastCatalogRes.value) {
+            const { storeSettings: publicSettings, items, usesLazyFirestoreImages } = fastCatalogRes.value;
+            setStoreSettings(publicSettings);
+            setCachedStoreSettings(publicSettings, activeCompanyId);
+            setCatalogUsesLazyImages(Boolean(usesLazyFirestoreImages));
+            setInventory(items);
           }
-          setSaasGlobalConfig(globalCfg);
+          if (globalCfgRes.status === 'fulfilled' && globalCfgRes.value) {
+            setSaasGlobalConfig(globalCfgRes.value);
+          }
           setIsFirebaseConnected(true);
           setIsConnecting(false);
+          setIsSkeletonTransition(false);
           setLastSyncTime(new Date());
           return;
         }
@@ -1217,12 +1229,12 @@ export const App: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [isPublicCatalogMode, isSalesLandingMode, activeCompanyId, isAuthenticated, sessionVerified]);
+  }, [isPublicCatalogMode, isSalesLandingMode, activeCompanyId, isAuthenticated, sessionVerified, catalogReloadNonce]);
 
   // 1b. Real-Time Subscription to Companies Directory & SaaS Global Config
-  // Only subscribe to store-specific POS collections when authenticated or in public catalog mode
+  // Only subscribe to store-specific POS collections when authenticated (never open heavy 100MB+ realtime streams for public catalog visitors)
   useEffect(() => {
-    if ((isSalesLandingMode && !isPublicCatalogMode) || (!isAuthenticated && !isPublicCatalogMode)) {
+    if (isPublicCatalogMode || isSalesLandingMode || !isAuthenticated) {
       return;
     }
 
@@ -1320,8 +1332,8 @@ export const App: React.FC = () => {
     let unsubscribeSuppliers: (() => void) | undefined;
     let unsubscribeAuditHistory: (() => void) | undefined;
 
-    // Subscribe to real-time inventory & POS collections only when authenticated or in public catalog mode
-    if (isAuthenticated || isPublicCatalogMode) {
+    // Subscribe to real-time inventory & POS collections only when authenticated (never in public catalog mode)
+    if (isAuthenticated && !isPublicCatalogMode) {
       unsubscribeInventory = subscribeToInventory(
         (liveInventory) => {
           setInventory(liveInventory);
@@ -1517,6 +1529,41 @@ export const App: React.FC = () => {
             loadedModulesRef.current[`warehouses${keySuffix}`] = true;
             fetchStoreWarehousesOnce(activeCompanyId).then(setWarehousesData).catch(console.warn);
           }
+          // Fast delta check so any code newly created/edited on PC appears immediately on Android
+          fetchSyncStateFromCloud(activeCompanyId)
+            .then(async (meta) => {
+              if (!meta || !meta.updatedAt || meta.updatedAt <= lastCloudInventoryTsRef.current) {
+                return;
+              }
+              const sinceTs =
+                lastCloudInventoryTsRef.current > 0
+                  ? lastCloudInventoryTsRef.current - 15_000
+                  : Date.now() - 15 * 60 * 1000;
+              const delta = await fetchInventoryDeltaFromCloud(sinceTs, activeCompanyId);
+              lastCloudInventoryTsRef.current = Math.max(
+                lastCloudInventoryTsRef.current,
+                meta.updatedAt
+              );
+              if (!delta) return;
+              if (delta.needsFullRefresh) {
+                const full = await fetchInventorySmart(true, activeCompanyId);
+                if (full.items.length > 0) setInventory(full.items);
+                return;
+              }
+              const delSet = new Set<string>();
+              if (meta.lastDeletedCode && (meta.lastDeletedAt || 0) >= sinceTs) {
+                delSet.add(meta.lastDeletedCode.trim().toLowerCase());
+              }
+              if (delta.items.length > 0 || delSet.size > 0) {
+                setInventory((prev) => {
+                  const merged = mergeInventoryUnion(prev, delta.items, delSet);
+                  setCachedInventory(merged, meta.updatedAt, activeCompanyId);
+                  return merged;
+                });
+                setLastSyncTime(new Date());
+              }
+            })
+            .catch(() => {});
         } else if (activeTab === 'purchases') {
           if (!loadedModulesRef.current[`purchases${keySuffix}`]) {
             loadedModulesRef.current[`purchases${keySuffix}`] = true;
@@ -1568,8 +1615,9 @@ export const App: React.FC = () => {
     loadTabDependencies();
   }, [activeTab, isAuthenticated, isPublicCatalogMode, activeCompanyId]);
 
-  // 4. Instant Real-Time Multi-Device Sync (SSE Push <150ms + Authoritative Snapshot Pull + Focus/Online Recovery)
+  // 4. Instant Real-Time Multi-Device Sync (SSE Push <150ms + Firestore Delta Sync for Android/Vercel + Focus/Online Recovery)
   const lastHubUpdatedAtRef = useRef<number>(0);
+  const lastCloudInventoryTsRef = useRef<number>(0);
   useEffect(() => {
     if ((isSalesLandingMode && !isPublicCatalogMode) || !isAuthenticated || !sessionVerified) {
       return;
@@ -1577,9 +1625,11 @@ export const App: React.FC = () => {
 
     let isMounted = true;
     let pullInFlight = false;
+    let cloudDeltaInFlight = false;
     let queuedScopes: Set<string> | null = null;
     const myClientId = getSyncClientId();
     lastHubUpdatedAtRef.current = 0;
+    lastCloudInventoryTsRef.current = 0;
 
     const applyAuthoritativeSnapshot = async (scopes?: string[]) => {
       if (!isMounted) return;
@@ -1742,16 +1792,78 @@ export const App: React.FC = () => {
       }
     };
 
+    const syncCloudInventoryDelta = async (forceDeltaWindowMs?: number) => {
+      if (!isMounted || cloudDeltaInFlight) return;
+      cloudDeltaInFlight = true;
+      try {
+        const meta = await fetchSyncStateFromCloud(activeCompanyId);
+        if (!isMounted || !meta) return;
+        const remoteTs = Number(meta.updatedAt || 0);
+        if (remoteTs <= 0) return;
+
+        // First observation: seed baseline timestamp, or pull recent window if explicitly waking up on mobile
+        if (lastCloudInventoryTsRef.current === 0 && !forceDeltaWindowMs) {
+          lastCloudInventoryTsRef.current = remoteTs;
+          return;
+        }
+
+        if (remoteTs <= lastCloudInventoryTsRef.current && !forceDeltaWindowMs) {
+          return;
+        }
+
+        const sinceTs =
+          lastCloudInventoryTsRef.current > 0
+            ? lastCloudInventoryTsRef.current - 15_000
+            : Date.now() - (forceDeltaWindowMs || 15 * 60 * 1000);
+
+        const delta = await fetchInventoryDeltaFromCloud(sinceTs, activeCompanyId);
+        if (!isMounted) return;
+        lastCloudInventoryTsRef.current = Math.max(lastCloudInventoryTsRef.current, remoteTs);
+
+        if (!delta) return;
+        if (delta.needsFullRefresh) {
+          const full = await fetchInventorySmart(true, activeCompanyId);
+          if (isMounted && full.items.length > 0) {
+            setInventory(full.items);
+            setIsFirebaseConnected(true);
+            setLastSyncTime(new Date());
+          }
+          return;
+        }
+
+        const delSet = new Set<string>();
+        if (meta.lastDeletedCode && (meta.lastDeletedAt || 0) >= sinceTs) {
+          delSet.add(meta.lastDeletedCode.trim().toLowerCase());
+        }
+
+        if (delta.items.length > 0 || delSet.size > 0) {
+          setInventory((prev) => {
+            const merged = mergeInventoryUnion(prev, delta.items, delSet);
+            setCachedInventory(merged, remoteTs, activeCompanyId);
+            return merged;
+          });
+          setIsFirebaseConnected(true);
+          setLastSyncTime(new Date());
+        }
+      } catch {
+      } finally {
+        cloudDeltaInFlight = false;
+      }
+    };
+
     const checkHubUpdates = async (force = false) => {
       try {
         const status = await fetchBackendSyncStatus(activeCompanyId);
-        if (!isMounted || !status?.ok) return;
-        const serverTs = Number(status.updatedAt || 0);
-        if (force || (serverTs > 0 && serverTs > lastHubUpdatedAtRef.current)) {
-          lastHubUpdatedAtRef.current = Math.max(lastHubUpdatedAtRef.current, serverTs);
-          await applyAuthoritativeSnapshot();
+        if (isMounted && status?.ok) {
+          const serverTs = Number(status.updatedAt || 0);
+          if (force || (serverTs > 0 && serverTs > lastHubUpdatedAtRef.current)) {
+            lastHubUpdatedAtRef.current = Math.max(lastHubUpdatedAtRef.current, serverTs);
+            await applyAuthoritativeSnapshot();
+          }
         }
       } catch {}
+      // Always also verify lightweight Firestore REST sync_state (essential for Android / Vercel where /api/cloud-sync is unavailable)
+      await syncCloudInventoryDelta(force ? 10 * 60 * 1000 : undefined);
     };
 
     // 1. Open instant SSE real-time push stream (sub-second sync between PC & Mobile)
@@ -1775,24 +1887,39 @@ export const App: React.FC = () => {
       }
     });
 
-    // 2. Immediate initial authoritative catch-up upon authentication
+    // 2. Immediate initial authoritative catch-up upon authentication (hub + Firestore REST delta baseline)
     applyAuthoritativeSnapshot();
+    syncCloudInventoryDelta(10 * 60 * 1000);
 
-    // 3. Lightweight fallback heartbeat every 15s (guards against silent cellular NAT drops)
+    // 3. Lightweight fallback heartbeat every 20s (guards against silent Android cellular NAT drops & Vercel static hosting)
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         checkHubUpdates(false);
       }
-    }, 15000);
+    }, 20000);
 
-    // 4. Instant wake-up sync when returning to the app on Mobile / switching tabs / reconnecting internet
+    // 4. Instant wake-up sync when returning to the app on Android / switching tabs / bfcache pageshow / reconnecting internet
+    const triggerMobileResumeSync = () => {
+      lastVisibilityCheckRef.current = Date.now();
+      Promise.allSettled([
+        flushPendingHubQueue(),
+        flushPendingInventoryToFirestore(activeCompanyId),
+      ])
+        .then(() => {
+          applyAuthoritativeSnapshot();
+          syncCloudInventoryDelta(15 * 60 * 1000);
+        })
+        .catch(() => {});
+    };
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        lastVisibilityCheckRef.current = Date.now();
-        flushPendingHubQueue()
-          .then(() => applyAuthoritativeSnapshot())
-          .catch(() => {});
+        triggerMobileResumeSync();
       }
+    };
+
+    const handlePageShow = () => {
+      triggerMobileResumeSync();
     };
 
     const handleWindowFocus = () => {
@@ -1807,12 +1934,11 @@ export const App: React.FC = () => {
 
     const handleOnline = () => {
       resetFirestoreQuotaState();
-      flushPendingHubQueue()
-        .then(() => applyAuthoritativeSnapshot())
-        .catch(() => {});
+      triggerMobileResumeSync();
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('online', handleOnline);
 
@@ -1821,6 +1947,7 @@ export const App: React.FC = () => {
       unsubscribeStream();
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('online', handleOnline);
     };
@@ -3558,6 +3685,11 @@ export const App: React.FC = () => {
             storeSettings={storeSettings}
             isLoading={isInventoryLoading}
             isAdminPreview={isAdminPreviewMode}
+            lazyLoadImages={catalogUsesLazyImages && !isAdminPreviewMode}
+            onRetryLoad={() => {
+              setIsConnecting(true);
+              setCatalogReloadNonce((n) => n + 1);
+            }}
             onBackToAdmin={() => setIsAdminPreviewMode(false)}
           />
         </Suspense>
@@ -4527,10 +4659,19 @@ export const App: React.FC = () => {
                 inventory={inventory}
                 warehousesData={warehousesData}
                 storeSettings={storeSettings}
+                companyId={activeCompanyId}
                 hasWarehousesModule={companyAllowedModules.includes('warehouses')}
                 canUseCreditCalculator={canUsePriceCheckerCreditCalc}
                 canViewCostPrice={canViewPriceCheckerCost}
                 canSendToPos={isSuperAdminSession || allowedTabsList.includes('sales')}
+                onProductFoundInCloud={(cloudProd) => {
+                  setInventory((prev) => {
+                    const merged = mergeInventoryUnion(prev, [cloudProd]);
+                    setCachedInventory(merged, Date.now(), activeCompanyId);
+                    return merged;
+                  });
+                  setLastSyncTime(new Date());
+                }}
                 onSendToPosCredit={(handoff) => {
                   setPendingPriceCheckerCreditHandoff(handoff);
                   setSalesSubTab('pos');
@@ -4545,6 +4686,8 @@ export const App: React.FC = () => {
                 storeSettings={storeSettings}
                 inventory={inventory}
                 userSession={userSession}
+                activeCompanyId={activeCompanyId}
+                customDomain={saasGlobalConfig.customDomain}
                 onSaveSettings={handleSaveStoreSettings}
                 onOpenPreview={() => setIsAdminPreviewMode(true)}
                 showToast={showToast}

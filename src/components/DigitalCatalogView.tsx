@@ -37,11 +37,14 @@ import {
   buildPaletteFromBrandColors,
   extractPaletteFromLogoSource,
 } from '../utils/catalogThemeEngine';
+import { normalizeCompanySlug } from '../firebase/firestoreService';
 
 interface DigitalCatalogViewProps {
   storeSettings: StoreSettings;
   inventory: Product[];
   userSession?: UserSession | null;
+  activeCompanyId?: string;
+  customDomain?: string;
   onSaveSettings: (settings: StoreSettings) => Promise<void>;
   onOpenPreview: () => void;
   showToast?: (message: string, type: 'success' | 'error' | 'warning' | 'info') => void;
@@ -51,6 +54,8 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
   storeSettings,
   inventory,
   userSession,
+  activeCompanyId,
+  customDomain,
   onSaveSettings,
   onOpenPreview,
   showToast,
@@ -100,9 +105,11 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Generate public catalog link based on official domain (https://miapphn.online) & company tenant
-  const baseUrl = getOfficialAppBaseUrl();
-  const activeCompanySlug = (storeSettings.companyId || 'gosen').toLowerCase().trim();
+  // Generate public catalog link based on official domain (https://miapphn.online) & normalized company tenant slug
+  const baseUrl = getOfficialAppBaseUrl(customDomain);
+  const activeCompanySlug = normalizeCompanySlug(
+    activeCompanyId || storeSettings.companyId || 'gosen'
+  );
   const shareableUrl = `${baseUrl}/?empresa=${encodeURIComponent(activeCompanySlug)}&catalogo=1`;
 
   const isGosen = activeCompanySlug === 'gosen';
@@ -127,15 +134,41 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
     }
   }, [shareableUrl]);
 
-  // Copy share link handler
+  // Copy share link handler (with fallback for iOS/WhatsApp webviews where navigator.clipboard may be restricted)
   const handleCopyLink = async () => {
+    let copiedOk = false;
     try {
-      await navigator.clipboard.writeText(shareableUrl);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(shareableUrl);
+        copiedOk = true;
+      }
+    } catch {
+      copiedOk = false;
+    }
+
+    if (!copiedOk) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = shareableUrl;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        textarea.setSelectionRange(0, textarea.value.length);
+        copiedOk = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copiedOk = false;
+      }
+    }
+
+    if (copiedOk) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
       if (showToast) showToast('¡Enlace del catálogo copiado al portapapeles!', 'success');
-    } catch {
-      if (showToast) showToast('No se pudo copiar el enlace.', 'error');
+    } else {
+      if (showToast) showToast('No se pudo copiar el enlace automáticamente.', 'error');
     }
   };
 

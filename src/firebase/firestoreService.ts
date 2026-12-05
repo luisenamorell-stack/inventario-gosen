@@ -67,6 +67,7 @@ import {
 import { applyColorStockDelta, normalizeColorStocks } from '../utils/productColorUtils';
 import { INITIAL_INVENTORY, INITIAL_SUPPLIERS } from '../data/mockData';
 import { db, auth } from './config';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { scrypt } from 'scrypt-js';
 
 export enum OperationType {
@@ -299,6 +300,12 @@ function detectInitialCompanyId(): string {
     const urlCompany = params.get('empresa') || params.get('tienda') || params.get('cliente');
     if (urlCompany) {
       const slug = resolveCompanySlugFromInput(urlCompany);
+      localStorage.setItem('stockmaster_active_company_id', slug);
+      return slug;
+    }
+    const pathMatch = window.location.pathname.match(/^\/(?:catalogo|catalog|tienda)\/([^/?#]+)/i);
+    if (pathMatch && pathMatch[1]) {
+      const slug = resolveCompanySlugFromInput(decodeURIComponent(pathMatch[1]));
       localStorage.setItem('stockmaster_active_company_id', slug);
       return slug;
     }
@@ -1928,7 +1935,11 @@ export async function flushPendingInventoryToFirestore(
   return pushedCount;
 }
 
-export async function touchInventorySyncStamp(batch?: WriteBatch, companyId = getActiveCompanyId()): Promise<number> {
+export async function touchInventorySyncStamp(
+  batch?: WriteBatch,
+  companyId = getActiveCompanyId(),
+  deletedCode?: string
+): Promise<number> {
   const now = Date.now();
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
   const syncRef = doc(db, 'settings', getSyncStateDocId(slug));
@@ -1936,7 +1947,12 @@ export async function touchInventorySyncStamp(batch?: WriteBatch, companyId = ge
     localStorage.setItem(getScopedCacheKey(BASE_CACHE_KEYS.INVENTORY_TS, slug), String(now));
   } catch {}
 
-  const stampPayload = { storeName: `Sync ${slug}`, updatedAt: now };
+  const cleanDel = String(deletedCode || '').trim();
+  const stampPayload: Record<string, any> = {
+    storeName: `Sync ${slug}`,
+    updatedAt: now,
+    ...(cleanDel ? { lastDeletedCode: cleanDel, lastDeletedAt: now } : {}),
+  };
 
   if (batch) {
     batch.set(syncRef, stampPayload, { merge: true });
@@ -2097,16 +2113,20 @@ export function isBackendSessionAuthenticated(): boolean {
 }
 
 export async function fetchPublicCatalogFromHub(
-  companyId = getActiveCompanyId()
+  companyId = getActiveCompanyId(),
+  timeoutMs = 4500
 ): Promise<{
   storeSettings?: Partial<StoreSettings>;
   items: Product[];
 } | null> {
   if (typeof window === 'undefined') return null;
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(`/api/public/catalog?empresa=${encodeURIComponent(slug)}`, {
       headers: getAuthHeaders(),
+      signal: controller?.signal,
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -2117,7 +2137,598 @@ export async function fetchPublicCatalogFromHub(
     };
   } catch {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+// ----------------- ULTRA-FAST PUBLIC CATALOG LOADER (FIRESTORE REST + LAZY IMAGES) -----------------
+
+const PUBLIC_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${encodeURIComponent(
+  firebaseConfig.firestoreDatabaseId || '(default)'
+)}/documents`;
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('arrayValue' in val) {
+    const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return arr.map((v: any) => decodeFirestoreRestValue(v));
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeFirestoreRestFields(fields: Record<string, any> | undefined): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [k, v] of Object.entries(fields)) {
+    const decoded = decodeFirestoreRestValue(v);
+    if (decoded !== undefined) out[k] = decoded;
+  }
+  return out;
+}
+
+async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller?.signal,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchPublicStoreSettingsViaRest(
+  companyId = getActiveCompanyId()
+): Promise<Partial<StoreSettings> | null> {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const docId = getStoreProfileDocId(slug);
+  const url = `${PUBLIC_REST_BASE}/settings/${encodeURIComponent(docId)}?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+  try {
+    const res = await fetchJsonWithTimeout(url, { method: 'GET' }, 6500);
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.fields) return null;
+    const data = decodeFirestoreRestFields(json.fields);
+    return {
+      ...data,
+      companyId: slug,
+    } as Partial<StoreSettings>;
+  } catch {
+    return null;
+  }
+}
+
+const PUBLIC_CATALOG_PROJECTED_FIELDS = [
+  'code',
+  'name',
+  'category',
+  'price',
+  'stock',
+  'size',
+  'color',
+  'colors',
+  'colorStocks',
+  'companyId',
+  'provider',
+  'barcode',
+  'description',
+].map((fieldPath) => ({ fieldPath }));
+
+function mapRestDocToPublicProduct(docObj: any, fallbackSlug: string): Product | null {
+  if (!docObj?.name || !docObj?.fields) return null;
+  const docId = String(docObj.name).split('/').pop() || '';
+  if (!docId) return null;
+  const d = decodeFirestoreRestFields(docObj.fields);
+  const code = String(d.code ?? '').trim();
+  const name = String(d.name ?? '').trim();
+  if (!code && !name) return null;
+  return {
+    id: docId,
+    code: code || docId,
+    name: name || code || 'Producto',
+    category: String(d.category ?? 'General').trim() || 'General',
+    price: Number(d.price) || 0,
+    cost: 0,
+    stock: Number(d.stock) || 0,
+    size: d.size ? String(d.size) : undefined,
+    color: d.color ? String(d.color) : undefined,
+    colors: Array.isArray(d.colors) ? d.colors.map((c: any) => String(c)) : undefined,
+    colorStocks:
+      d.colorStocks && typeof d.colorStocks === 'object' && !Array.isArray(d.colorStocks)
+        ? normalizeColorStocks(d.colorStocks)
+        : undefined,
+    provider: d.provider ? String(d.provider) : undefined,
+    companyId: String(d.companyId || fallbackSlug),
+    img: '',
+    img2: undefined,
+  } as Product;
+}
+
+async function runPublicCatalogRestQuery(structuredQuery: Record<string, any>): Promise<any[] | null> {
+  const url = `${PUBLIC_REST_BASE}:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  try {
+    const res = await fetchJsonWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ structuredQuery }),
+      },
+      12000
+    );
+    if (!res.ok) return null;
+    const rows = await res.json();
+    return Array.isArray(rows) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPublicCatalogItemsViaRest(companyId = getActiveCompanyId()): Promise<Product[] | null> {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const canonical = canonicalizeCompanySlug(companyId);
+
+  let structuredQuery: Record<string, any>;
+  if (isGyGAlias(slug)) {
+    const variants = [
+      'tiendagyg',
+      'comercial-gyg',
+      'comercialgyg',
+      'comercial_gyg',
+      'gyg',
+      'GYG',
+      'tienda-gyg',
+      'tienda_gyg',
+      'comercial gyg',
+      'Comercial GYG',
+      'Comercial GyG',
+      'COMERCIAL GYG',
+      'Comercial-GYG',
+      'comercial-GYG',
+      'COMERCIAL-GYG',
+      'Tienda GYG',
+      'Tienda GyG',
+      'TIENDA GYG',
+    ];
+    structuredQuery = {
+      select: { fields: PUBLIC_CATALOG_PROJECTED_FIELDS },
+      from: [{ collectionId: 'inventory' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'companyId' },
+          op: 'IN',
+          value: { arrayValue: { values: variants.map((v) => ({ stringValue: v })) } },
+        },
+      },
+      limit: 5000,
+    };
+  } else if (slug !== 'gosen') {
+    const variants = Array.from(
+      new Set(
+        [
+          slug,
+          canonical,
+          String(companyId || '').trim(),
+          slug.replace(/-/g, '_'),
+          slug.replace(/-/g, ' '),
+          slug.toUpperCase(),
+        ].filter(Boolean)
+      )
+    ).slice(0, 10);
+    structuredQuery = {
+      select: { fields: PUBLIC_CATALOG_PROJECTED_FIELDS },
+      from: [{ collectionId: 'inventory' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'companyId' },
+          op: 'IN',
+          value: { arrayValue: { values: variants.map((v) => ({ stringValue: v })) } },
+        },
+      },
+      limit: 5000,
+    };
+  } else {
+    structuredQuery = {
+      select: { fields: PUBLIC_CATALOG_PROJECTED_FIELDS },
+      from: [{ collectionId: 'inventory' }],
+      limit: 6000,
+    };
+  }
+
+  let rows = await runPublicCatalogRestQuery(structuredQuery);
+  if (!rows) return null;
+
+  let products: Product[] = [];
+  for (const row of rows) {
+    if (!row?.document) continue;
+    const prod = mapRestDocToPublicProduct(row.document, slug);
+    if (!prod) continue;
+    if (!belongsToCompany(prod.companyId, slug, prod.id)) continue;
+    products.push(prod);
+  }
+
+  // Fallback for non-gosen tenants whose documents might only carry the slug inside the docId prefix (<slug>__code)
+  if (products.length === 0 && slug !== 'gosen') {
+    const fallbackRows = await runPublicCatalogRestQuery({
+      select: { fields: PUBLIC_CATALOG_PROJECTED_FIELDS },
+      from: [{ collectionId: 'inventory' }],
+      limit: 6000,
+    });
+    if (fallbackRows) {
+      for (const row of fallbackRows) {
+        if (!row?.document) continue;
+        const prod = mapRestDocToPublicProduct(row.document, slug);
+        if (!prod) continue;
+        if (!belongsToCompany(prod.companyId, slug, prod.id)) continue;
+        products.push(prod);
+      }
+    }
+  }
+
+  return products;
+}
+
+// Concurrency-limited lazy image loader for public catalog cards (avoids downloading 100+ MB on initial load)
+const publicImageMemoryCache = new Map<string, { img: string; img2?: string }>();
+const publicImageInFlight = new Map<string, Promise<{ img: string; img2?: string } | null>>();
+const publicImageQueue: Array<() => void> = [];
+let activePublicImageFetches = 0;
+const MAX_CONCURRENT_PUBLIC_IMAGE_FETCHES = 6;
+
+function enqueuePublicImageFetch<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      activePublicImageFetches += 1;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          activePublicImageFetches = Math.max(0, activePublicImageFetches - 1);
+          const next = publicImageQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activePublicImageFetches < MAX_CONCURRENT_PUBLIC_IMAGE_FETCHES) {
+      run();
+    } else {
+      publicImageQueue.push(run);
+    }
+  });
+}
+
+export function getCachedPublicProductImages(docId: string): { img: string; img2?: string } | null {
+  if (!docId) return null;
+  return publicImageMemoryCache.get(docId) || null;
+}
+
+export async function fetchPublicProductImagesByDocId(
+  docId: string
+): Promise<{ img: string; img2?: string } | null> {
+  const cleanDocId = String(docId || '').trim();
+  if (!cleanDocId) return null;
+
+  const cached = publicImageMemoryCache.get(cleanDocId);
+  if (cached) return cached;
+
+  const existing = publicImageInFlight.get(cleanDocId);
+  if (existing) return existing;
+
+  const promise = enqueuePublicImageFetch(async () => {
+    const url = `${PUBLIC_REST_BASE}/inventory/${encodeURIComponent(
+      cleanDocId
+    )}?mask.fieldPaths=img&mask.fieldPaths=img2&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    try {
+      const res = await fetchJsonWithTimeout(url, { method: 'GET' }, 10000);
+      if (!res.ok) return null;
+      const json = await res.json();
+      const fields = decodeFirestoreRestFields(json?.fields);
+      const result = {
+        img: typeof fields.img === 'string' ? fields.img : '',
+        img2: typeof fields.img2 === 'string' && fields.img2 ? fields.img2 : undefined,
+      };
+      publicImageMemoryCache.set(cleanDocId, result);
+      return result;
+    } catch {
+      return null;
+    } finally {
+      publicImageInFlight.delete(cleanDocId);
+    }
+  });
+
+  publicImageInFlight.set(cleanDocId, promise);
+  return promise;
+}
+
+export async function fetchPublicCatalogFast(
+  companyId = getActiveCompanyId()
+): Promise<{
+  storeSettings: StoreSettings;
+  items: Product[];
+  usesLazyFirestoreImages: boolean;
+  source: 'hub' | 'rest' | 'sdk' | 'cache';
+}> {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const baseSettings: StoreSettings = getCachedStoreSettings(slug) || {
+    ...DEFAULT_STORE_SETTINGS,
+    companyId: slug,
+    storeName: slug === 'gosen' ? 'Tienda Gosén' : slug.toUpperCase(),
+  };
+
+  // 1. Try local Express hub first (fast lightweight JSON with streaming /api/public/catalog/image URLs).
+  //    On Vercel static deployments, /api/public/catalog quickly returns 404 (<150ms) and falls through to Firestore REST.
+  const [hubResult, restSettingsResult] = await Promise.allSettled([
+    fetchPublicCatalogFromHub(slug, 4500),
+    fetchPublicStoreSettingsViaRest(slug),
+  ]);
+
+  const hubCatalog = hubResult.status === 'fulfilled' ? hubResult.value : null;
+  const restSettings = restSettingsResult.status === 'fulfilled' ? restSettingsResult.value : null;
+
+  const mergedSettings: StoreSettings = {
+    ...baseSettings,
+    ...(restSettings || {}),
+    ...(hubCatalog?.storeSettings || {}),
+    storeName:
+      hubCatalog?.storeSettings?.storeName ||
+      restSettings?.storeName ||
+      baseSettings.storeName ||
+      (slug === 'gosen' ? 'Tienda Gosén' : slug.toUpperCase()),
+    companyId: slug,
+  };
+
+  if (hubCatalog && Array.isArray(hubCatalog.items) && hubCatalog.items.length > 0) {
+    return {
+      storeSettings: mergedSettings,
+      items: hubCatalog.items,
+      usesLazyFirestoreImages: false,
+      source: 'hub',
+    };
+  }
+
+  // 2. Firestore REST projection query (excludes heavy inline base64 img/img2 -> <1.5s on mobile!)
+  const restItems = await fetchPublicCatalogItemsViaRest(slug);
+  if (restItems !== null) {
+    return {
+      storeSettings: mergedSettings,
+      items: restItems,
+      usesLazyFirestoreImages: true,
+      source: 'rest',
+    };
+  }
+
+  // 3. Final fallback: Firestore SDK / IndexedDB cache (offline or restricted environments)
+  const [sdkSettingsRes, sdkInvRes] = await Promise.allSettled([
+    fetchStoreSettingsOnce(slug),
+    fetchInventorySmart(false, slug),
+  ]);
+  const sdkSettings = sdkSettingsRes.status === 'fulfilled' ? sdkSettingsRes.value : null;
+  const finalSettings: StoreSettings = {
+    ...mergedSettings,
+    ...(sdkSettings || {}),
+    storeName: sdkSettings?.storeName || mergedSettings.storeName,
+    companyId: slug,
+  };
+  const sdkItems = sdkInvRes.status === 'fulfilled' ? sdkInvRes.value.items : [];
+  return {
+    storeSettings: finalSettings,
+    items: sdkItems,
+    usesLazyFirestoreImages: false,
+    source: sdkItems.length > 0 ? 'sdk' : 'cache',
+  };
+}
+
+// ----------------- FAST ANDROID / CROSS-DEVICE FIRESTORE REST DELTA SYNC & LIVE CODE LOOKUP -----------------
+
+function mapFullRestDocToProduct(docObj: any, fallbackSlug: string): Product | null {
+  if (!docObj?.name || !docObj?.fields) return null;
+  const docId = String(docObj.name).split('/').pop() || '';
+  if (!docId) return null;
+  const d = decodeFirestoreRestFields(docObj.fields);
+  let code = String(d.code ?? '').trim();
+  if (!code) {
+    code = docId.includes('__') ? docId.split('__').slice(1).join('__') : docId;
+  }
+  const name = String(d.name ?? '').trim();
+  if (!code && !name) return null;
+
+  const parsedColors = Array.isArray(d.colors)
+    ? d.colors.map((c: any) => String(c || '').trim()).filter(Boolean)
+    : typeof d.color === 'string' && d.color.trim()
+    ? d.color
+        .split(',')
+        .map((c: string) => c.trim())
+        .filter(Boolean)
+    : undefined;
+
+  return {
+    id: docId,
+    companyId: String(d.companyId || fallbackSlug),
+    code,
+    name: name || code,
+    category: String(d.category || 'Otros').trim() || 'Otros',
+    size: d.size ? String(d.size).trim() : '',
+    color: String(d.color || (parsedColors ? parsedColors.join(', ') : '')).trim() || undefined,
+    colors: parsedColors && parsedColors.length > 0 ? parsedColors : undefined,
+    supplier: d.supplier ? String(d.supplier).trim() : '',
+    cost: Number(d.cost) || 0,
+    price: Number(d.price) || 0,
+    creditPrice:
+      d.creditPrice !== undefined && Number(d.creditPrice) > 0 ? Number(d.creditPrice) : undefined,
+    discount: Math.max(0, Number(d.discount) || 0),
+    discountType: d.discountType === 'percent' ? 'percent' : 'fixed',
+    discountValue: Math.max(0, Number(d.discountValue) || Number(d.discount) || 0),
+    stock: Number(d.stock) || 0,
+    warehouseStocks:
+      d.warehouseStocks && typeof d.warehouseStocks === 'object' && !Array.isArray(d.warehouseStocks)
+        ? d.warehouseStocks
+        : undefined,
+    colorStocks: normalizeColorStocks(parsedColors || [], d.colorStocks),
+    img: typeof d.img === 'string' ? d.img : '',
+    img2: typeof d.img2 === 'string' && d.img2 ? d.img2 : undefined,
+    updatedAt: Number(d.updatedAt) || 0,
+  };
+}
+
+export async function fetchSyncStateFromCloud(
+  companyId = getActiveCompanyId()
+): Promise<{ updatedAt: number; lastDeletedCode?: string; lastDeletedAt?: number } | null> {
+  if (typeof window === 'undefined') return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : resolveCompanySlugFromInput(companyId);
+  const docId = getSyncStateDocId(slug);
+  const url = `${PUBLIC_REST_BASE}/settings/${encodeURIComponent(docId)}?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+  try {
+    const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 4500);
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.fields) return { updatedAt: 0 };
+    const data = decodeFirestoreRestFields(json.fields);
+    return {
+      updatedAt: Number(data.updatedAt) || 0,
+      lastDeletedCode: typeof data.lastDeletedCode === 'string' ? data.lastDeletedCode : undefined,
+      lastDeletedAt: Number(data.lastDeletedAt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchInventoryDeltaFromCloud(
+  sinceTs: number,
+  companyId = getActiveCompanyId()
+): Promise<{ items: Product[]; needsFullRefresh: boolean } | null> {
+  if (typeof window === 'undefined' || !sinceTs || sinceTs <= 0) return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : resolveCompanySlugFromInput(companyId);
+  const safeSince = Math.max(1, Math.floor(sinceTs));
+  const rows = await runPublicCatalogRestQuery({
+    from: [{ collectionId: 'inventory' }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: 'updatedAt' },
+        op: 'GREATER_THAN',
+        value: { integerValue: String(safeSince) },
+      },
+    },
+    limit: 200,
+  });
+  if (!rows) return null;
+
+  const docRows = rows.filter((r) => r?.document);
+  const items: Product[] = [];
+  for (const row of docRows) {
+    const prod = mapFullRestDocToProduct(row.document, slug);
+    if (!prod) continue;
+    if (!belongsToCompany(prod.companyId, slug, prod.id)) continue;
+    items.push(prod);
+  }
+  return {
+    items,
+    needsFullRefresh: docRows.length >= 200,
+  };
+}
+
+export async function findProductByCodeInCloud(
+  rawCode: string,
+  companyId = getActiveCompanyId()
+): Promise<Product | null> {
+  if (typeof window === 'undefined') return null;
+  const clean = String(rawCode || '').trim();
+  if (!clean) return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : resolveCompanySlugFromInput(companyId);
+  const compact = clean.replace(/[\s\-_./]+/g, '');
+  const noLeadingZeros = clean.replace(/^0+/, '');
+
+  const candidateCodes = Array.from(
+    new Set(
+      [
+        clean,
+        clean.toUpperCase(),
+        clean.toLowerCase(),
+        compact,
+        compact.toUpperCase(),
+        compact.toLowerCase(),
+        noLeadingZeros,
+      ].filter((c) => c && c.length > 0)
+    )
+  ).slice(0, 10);
+
+  // 1. Direct doc lookup by scoped docId + exact code IN query in parallel (~180ms total, 1-2 reads)
+  const docIdVariants = Array.from(
+    new Set(
+      [
+        getScopedDocId(clean, slug),
+        getScopedDocId(clean.toUpperCase(), slug),
+        getScopedDocId(compact.toUpperCase(), slug),
+      ].filter(Boolean)
+    )
+  ).slice(0, 3);
+
+  const directChecks = docIdVariants.map(async (docId): Promise<Product | null> => {
+    const url = `${PUBLIC_REST_BASE}/inventory/${encodeURIComponent(
+      docId
+    )}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    try {
+      const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 4500);
+      if (!res.ok) return null;
+      const docObj = await res.json();
+      const prod = mapFullRestDocToProduct(docObj, slug);
+      if (prod && belongsToCompany(prod.companyId, slug, prod.id)) {
+        return prod;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+
+  const queryCheck = runPublicCatalogRestQuery({
+    from: [{ collectionId: 'inventory' }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: 'code' },
+        op: 'IN',
+        value: { arrayValue: { values: candidateCodes.map((v) => ({ stringValue: v })) } },
+      },
+    },
+    limit: 10,
+  }).then((rows): Product | null => {
+    if (!rows) return null;
+    for (const row of rows) {
+      if (!row?.document) continue;
+      const prod = mapFullRestDocToProduct(row.document, slug);
+      if (prod && belongsToCompany(prod.companyId, slug, prod.id)) {
+        return prod;
+      }
+    }
+    return null;
+  });
+
+  const results = await Promise.allSettled([...directChecks, queryCheck]);
+  for (const r of results) {
+    if (r.status === 'fulfilled' && r.value) {
+      return r.value;
+    }
+  }
+  return null;
 }
 
 export async function fetchBackendSyncStatus(
@@ -3005,20 +3616,30 @@ export async function fetchInventorySmart(
 
     const syncRef = doc(db, 'settings', getSyncStateDocId(slug));
     let remoteTs = 0;
+    let recentDeletedCode: string | undefined;
+    let recentDeletedAt = 0;
     if (!forceRefresh) {
-      try {
-        const syncSnap = await getDoc(syncRef);
-        remoteTs = syncSnap.exists() ? Number(syncSnap.data()?.updatedAt || 0) : 0;
-      } catch (err) {
-        if (isQuotaOrNetworkError(err)) {
-          const hubItems = await syncInventoryWithBackendHub(combinedLocal, slug);
-          const baseItems = hubItems && hubItems.length > 0 ? hubItems : combinedLocal;
-          const mergedHub = applyPendingMutationsToInventory(baseItems, slug, true);
-          setCachedInventory(mergedHub, Date.now(), slug);
-          return { items: mergedHub, fromCache: false, readsUsed: 0, quotaExceeded: false };
+      // Check Firestore server directly via lightweight REST GET (bypasses stale Android IndexedDB cache!)
+      const cloudSyncMeta = await fetchSyncStateFromCloud(slug);
+      if (cloudSyncMeta) {
+        remoteTs = cloudSyncMeta.updatedAt;
+        recentDeletedCode = cloudSyncMeta.lastDeletedCode;
+        recentDeletedAt = cloudSyncMeta.lastDeletedAt || 0;
+      } else {
+        try {
+          const syncSnap = await getDocFromServer(syncRef).catch(() => getDoc(syncRef));
+          remoteTs = syncSnap.exists() ? Number(syncSnap.data()?.updatedAt || 0) : 0;
+        } catch (err) {
+          if (isQuotaOrNetworkError(err)) {
+            const hubItems = await syncInventoryWithBackendHub(combinedLocal, slug);
+            const baseItems = hubItems && hubItems.length > 0 ? hubItems : combinedLocal;
+            const mergedHub = applyPendingMutationsToInventory(baseItems, slug, true);
+            setCachedInventory(mergedHub, Date.now(), slug);
+            return { items: mergedHub, fromCache: false, readsUsed: 0, quotaExceeded: false };
+          }
+          const cachedSync = await getDocFromCache(syncRef).catch(() => null);
+          remoteTs = cachedSync && cachedSync.exists() ? Number(cachedSync.data()?.updatedAt || 0) : 0;
         }
-        const cachedSync = await getDocFromCache(syncRef).catch(() => null);
-        remoteTs = cachedSync && cachedSync.exists() ? Number(cachedSync.data()?.updatedAt || 0) : 0;
       }
 
       if (combinedLocal.length > 0 && remoteTs > 0 && localTs >= remoteTs) {
@@ -3026,6 +3647,22 @@ export async function fetchInventorySmart(
         const merged = applyPendingMutationsToInventory(syncedWithHub, slug, true);
         setCachedInventory(merged, undefined, slug);
         return { items: merged, fromCache: true, readsUsed: 1 };
+      }
+
+      // Fast delta pull on mobile/Android: fetch only products updated since localTs instead of re-downloading 105MB!
+      if (combinedLocal.length > 0 && localTs > 0 && remoteTs > localTs) {
+        const delta = await fetchInventoryDeltaFromCloud(localTs - 15_000, slug);
+        if (delta && !delta.needsFullRefresh && (delta.items.length > 0 || recentDeletedCode)) {
+          const delSet = new Set<string>();
+          if (recentDeletedCode && recentDeletedAt >= localTs - 15_000) {
+            delSet.add(recentDeletedCode.trim().toLowerCase());
+          }
+          const deltaMerged = mergeInventoryUnion(combinedLocal, delta.items, delSet);
+          const finalDelta = applyPendingMutationsToInventory(deltaMerged, slug, true);
+          const effectiveTs = Math.max(Date.now(), remoteTs);
+          setCachedInventory(finalDelta, effectiveTs, slug);
+          return { items: finalDelta, fromCache: false, readsUsed: delta.items.length + 1 };
+        }
       }
     }
 
@@ -3298,10 +3935,14 @@ export async function saveProductToFirestore(
     await batch.commit();
     markProductsSyncedToCloud([product.code], slug);
 
-    await touchInventorySyncStamp(undefined, slug);
+    const renamedOldCode =
+      oldCode && oldCode.trim().toLowerCase() !== product.code.trim().toLowerCase()
+        ? oldCode.trim()
+        : undefined;
+    await touchInventorySyncStamp(undefined, slug, renamedOldCode);
     if (isGyG) {
-      await touchInventorySyncStamp(undefined, 'comercial-gyg').catch(() => {});
-      await touchInventorySyncStamp(undefined, 'comercialgyg').catch(() => {});
+      await touchInventorySyncStamp(undefined, 'comercial-gyg', renamedOldCode).catch(() => {});
+      await touchInventorySyncStamp(undefined, 'comercialgyg', renamedOldCode).catch(() => {});
     }
   } catch (error) {
     // If commit failed due to oversized base64 image exceeding 1MB limit, retry without the oversized image
@@ -3359,10 +4000,10 @@ export async function deleteProductFromFirestore(
   }
   try {
     await batch.commit();
-    await touchInventorySyncStamp(undefined, slug);
+    await touchInventorySyncStamp(undefined, slug, code);
     if (isGyG) {
-      await touchInventorySyncStamp(undefined, 'comercial-gyg').catch(() => {});
-      await touchInventorySyncStamp(undefined, 'comercialgyg').catch(() => {});
+      await touchInventorySyncStamp(undefined, 'comercial-gyg', code).catch(() => {});
+      await touchInventorySyncStamp(undefined, 'comercialgyg', code).catch(() => {});
     }
   } catch (error) {
     console.warn('Could not delete product doc in batch:', error);

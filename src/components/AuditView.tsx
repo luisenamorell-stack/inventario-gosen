@@ -401,6 +401,18 @@ export const AuditView: React.FC<AuditViewProps> = ({
 
   // Camera scanner control
   const startScanner = async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      showToast(
+        'Este dispositivo no permite acceso a la cámara. Usa un lector USB o ingresa el código manualmente.',
+        'warning'
+      );
+      return;
+    }
+
     try {
       if (scannerRef.current) {
         await stopScanner();
@@ -416,28 +428,52 @@ export const AuditView: React.FC<AuditViewProps> = ({
         aspectRatio: 1.0,
       };
 
-      await html5QrCode.start(
-        { facingMode: 'environment' },
-        config,
-        (decodedText) => {
-          // Pause briefly to prevent duplicate multi-scans of same code
-          if (scannerRef.current && scannerRef.current.getState() === Html5QrcodeScannerState.SCANNING) {
-            scannerRef.current.pause();
-            processScanCode(decodedText, scanQuantity);
-            setTimeout(() => {
-              if (scannerRef.current && scannerRef.current.getState() === Html5QrcodeScannerState.PAUSED) {
-                scannerRef.current.resume();
-              }
-            }, 900);
-          }
-        },
-        () => {
-          // ignore scan errors
+      const onScanSuccess = (decodedText: string) => {
+        // Pause briefly to prevent duplicate multi-scans of same code
+        if (scannerRef.current && scannerRef.current.getState() === Html5QrcodeScannerState.SCANNING) {
+          scannerRef.current.pause();
+          processScanCode(decodedText, scanQuantity);
+          setTimeout(() => {
+            if (scannerRef.current && scannerRef.current.getState() === Html5QrcodeScannerState.PAUSED) {
+              scannerRef.current.resume();
+            }
+          }, 900);
         }
+      };
+
+      try {
+        await html5QrCode.start({ facingMode: 'environment' }, config, onScanSuccess, () => {});
+      } catch (primaryErr: unknown) {
+        const primaryMsg = String(
+          primaryErr instanceof Error ? primaryErr.message : primaryErr || ''
+        ).toLowerCase();
+        const isConstraintOrNotFound =
+          primaryMsg.includes('overconstrained') ||
+          primaryMsg.includes('notfound') ||
+          primaryMsg.includes('requested device not found') ||
+          primaryMsg.includes('could not start video source');
+
+        if (!isConstraintOrNotFound) {
+          throw primaryErr;
+        }
+        await html5QrCode.start({ facingMode: 'user' }, config, onScanSuccess, () => {});
+      }
+    } catch (err: unknown) {
+      const errText = String(err instanceof Error ? err.message : err || '');
+      const lower = errText.toLowerCase();
+      const isPermissionDenied =
+        lower.includes('notallowederror') ||
+        lower.includes('permission denied') ||
+        lower.includes('permission dismissed') ||
+        lower.includes('not allowed');
+
+      console.warn('Audit scanner unavailable:', errText);
+      showToast(
+        isPermissionDenied
+          ? 'Permiso de cámara denegado. Habilítalo en tu navegador o escanea con lector USB / código manual.'
+          : 'No se pudo iniciar la cámara. Puedes usar un lector USB o ingresar el código manualmente.',
+        'warning'
       );
-    } catch (err: any) {
-      console.error('Error starting scanner:', err);
-      showToast('No se pudo acceder a la cámara. Revisa los permisos.', 'error');
       setIsCameraActive(false);
       scannerRef.current = null;
     }

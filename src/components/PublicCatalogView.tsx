@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Product, StoreSettings } from '../types';
 import { WhatsAppIcon } from './SalesView';
 import { PublicCatalogGridSkeleton } from './SkeletonLoaders';
@@ -34,11 +34,140 @@ import {
   Landmark,
   CreditCard,
   Banknote,
+  RefreshCw,
 } from 'lucide-react';
 import { CatalogBankAccountCard } from './StoreBankAccountsEditor';
-import { getCachedStoreSettings } from '../firebase/firestoreService';
+import {
+  getCachedStoreSettings,
+  fetchPublicProductImagesByDocId,
+  getCachedPublicProductImages,
+} from '../firebase/firestoreService';
 import { useCatalogBrandPalette } from '../utils/catalogThemeEngine';
 import { getProductColors, getProductColorStock, resolveColorSwatch } from '../utils/productColorUtils';
+
+const CATALOG_PAGE_SIZE = 24;
+
+function normalizeCatalogSearchText(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+interface LazyCatalogProductImageProps {
+  product: Product;
+  displayStoreName: string;
+  accentColor: string;
+  lazyLoadImages: boolean;
+}
+
+const LazyCatalogProductImage: React.FC<LazyCatalogProductImageProps> = React.memo(
+  ({ product, displayStoreName, accentColor, lazyLoadImages }) => {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const cached = product.id ? getCachedPublicProductImages(product.id) : null;
+    const [resolvedImg, setResolvedImg] = useState<string>(product.img || cached?.img || '');
+    const [resolvedImg2, setResolvedImg2] = useState<string | undefined>(
+      product.img2 || cached?.img2
+    );
+    const [isLoadingImg, setIsLoadingImg] = useState<boolean>(
+      Boolean(lazyLoadImages && !product.img && !cached && product.id)
+    );
+
+    useEffect(() => {
+      if (product.img) {
+        setResolvedImg(product.img);
+        setResolvedImg2(product.img2);
+        setIsLoadingImg(false);
+        return;
+      }
+      const mem = product.id ? getCachedPublicProductImages(product.id) : null;
+      if (mem) {
+        setResolvedImg(mem.img);
+        setResolvedImg2(mem.img2);
+        setIsLoadingImg(false);
+        return;
+      }
+      if (!lazyLoadImages || !product.id) {
+        setIsLoadingImg(false);
+        return;
+      }
+
+      let cancelled = false;
+      let started = false;
+      const triggerLoad = () => {
+        if (started || cancelled || !product.id) return;
+        started = true;
+        setIsLoadingImg(true);
+        fetchPublicProductImagesByDocId(product.id)
+          .then((res) => {
+            if (cancelled) return;
+            if (res) {
+              setResolvedImg(res.img || '');
+              setResolvedImg2(res.img2);
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setIsLoadingImg(false);
+          });
+      };
+
+      const el = containerRef.current;
+      if (el && typeof IntersectionObserver !== 'undefined') {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              observer.disconnect();
+              triggerLoad();
+            }
+          },
+          { rootMargin: '280px 0px' }
+        );
+        observer.observe(el);
+        return () => {
+          cancelled = true;
+          observer.disconnect();
+        };
+      }
+
+      triggerLoad();
+      return () => {
+        cancelled = true;
+      };
+    }, [product.id, product.img, product.img2, lazyLoadImages]);
+
+    return (
+      <div ref={containerRef} className="w-full h-full flex items-center justify-center">
+        {isLoadingImg && !resolvedImg ? (
+          <div className="w-full h-full bg-stone-200/70 animate-pulse flex items-center justify-center">
+            <ShoppingBag className="w-7 h-7 text-stone-300 stroke-1" />
+          </div>
+        ) : (
+          <AdaptiveImage
+            src={resolvedImg}
+            secondarySrc={resolvedImg2}
+            alt={product.name}
+            variant="product"
+            coverMode
+            enableZoom
+            hoverScale
+            fallback={
+              <div className="flex flex-col items-center justify-center text-stone-400 p-2 text-center">
+                <ShoppingBag
+                  className="w-8 h-8 mb-1 stroke-1"
+                  style={{ color: accentColor }}
+                />
+                <span className="text-[9px] font-bold uppercase tracking-wider text-stone-400">
+                  {displayStoreName}
+                </span>
+              </div>
+            }
+          />
+        )}
+      </div>
+    );
+  }
+);
 
 interface CartItem {
   product: Product;
@@ -52,6 +181,8 @@ interface PublicCatalogViewProps {
   isLoading?: boolean;
   onBackToAdmin?: () => void;
   isAdminPreview?: boolean;
+  lazyLoadImages?: boolean;
+  onRetryLoad?: () => void;
 }
 
 export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
@@ -60,6 +191,8 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   isLoading = false,
   onBackToAdmin,
   isAdminPreview = false,
+  lazyLoadImages = false,
+  onRetryLoad,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -163,21 +296,50 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return inventory.filter((p) => (Number(p.stock) || 0) > 0).length;
   }, [inventory]);
 
-  // Filtered catalog by search, category, and stock filter
+  // Filtered catalog by search, category, and stock filter (accent-insensitive & null-safe)
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeCatalogSearchText(searchQuery);
+    const terms = q ? q.split(/\s+/).filter(Boolean) : [];
     return baseInventory.filter((p) => {
       if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
-      if (!q) return true;
-      const colorText = getProductColors(p).join(' ').toLowerCase();
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.code.toLowerCase().includes(q) ||
-        (p.category && p.category.toLowerCase().includes(q)) ||
-        colorText.includes(q)
+      if (terms.length === 0) return true;
+      const haystack = normalizeCatalogSearchText(
+        `${p.name || ''} ${p.code || ''} ${p.category || ''} ${getProductColors(p).join(' ')}`
       );
+      return terms.every((t) => haystack.includes(t));
     });
   }, [baseInventory, selectedCategory, searchQuery]);
+
+  // Paginate grid rendering so mobile devices & WhatsApp in-app browsers never crash on large catalogs (450-3500+ items)
+  const [visibleCount, setVisibleCount] = useState<number>(CATALOG_PAGE_SIZE);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(CATALOG_PAGE_SIZE);
+  }, [searchQuery, selectedCategory, stockFilter, inventory.length]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
+  );
+
+  const hasMoreProducts = visibleCount < filteredProducts.length;
+
+  useEffect(() => {
+    if (!hasMoreProducts) return;
+    const el = loadMoreSentinelRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(filteredProducts.length, prev + CATALOG_PAGE_SIZE));
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMoreProducts, filteredProducts.length]);
 
   // Cart Helpers
   const addToCart = (product: Product, explicitColor?: string) => {
@@ -707,7 +869,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           <PublicCatalogGridSkeleton count={8} />
         ) : filteredProducts.length === 0 ? (
           <div
-            className="bg-white rounded-3xl p-12 text-center text-stone-500 space-y-3 shadow-2xs"
+            className="bg-white rounded-3xl p-10 sm:p-12 text-center text-stone-500 space-y-3 shadow-2xs"
             style={{ border: `1.5px solid ${palette.cardBorder}` }}
           >
             <ShoppingBag
@@ -715,15 +877,34 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               style={{ color: palette.accentColor }}
             />
             <p className="font-bold text-stone-800 text-base">
-              No se encontraron productos en esta selección
+              {inventory.length === 0
+                ? 'No se pudieron cargar los productos en este momento'
+                : 'No se encontraron productos en esta selección'}
             </p>
             <p className="text-xs text-stone-500 max-w-sm mx-auto">
-              Intenta cambiar de categoría o buscar con otro nombre o código.
+              {inventory.length === 0
+                ? 'Verifica tu conexión a internet o toca el botón para volver a cargar el catálogo.'
+                : 'Intenta cambiar de categoría o buscar con otro nombre o código.'}
             </p>
+            {inventory.length === 0 && onRetryLoad && (
+              <button
+                type="button"
+                onClick={onRetryLoad}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-extrabold shadow-xs transition-all cursor-pointer active:scale-95"
+                style={{
+                  backgroundColor: palette.accentColor,
+                  color: palette.accentTextColor,
+                }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reintentar cargar catálogo</span>
+              </button>
+            )}
           </div>
         ) : (
+          <>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 pt-1">
-            {filteredProducts.map((product) => {
+            {visibleProducts.map((product) => {
               const stockNum = Number(product.stock) || 0;
               const cartItem = cart.find((it) => it.product.code === product.code);
               const qtyInCart = cartItem?.quantity || 0;
@@ -735,31 +916,17 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
 
               return (
                 <div
-                  key={product.code}
+                  key={product.id || product.code}
                   className="bg-white rounded-[22px] p-2.5 sm:p-3 flex flex-col justify-between transition-all hover:shadow-md shadow-2xs group relative"
                   style={{ border: `1.5px solid ${palette.cardBorder}` }}
                 >
-                  {/* Rounded Product Image Frame (Supports 2 Photos) */}
+                  {/* Rounded Product Image Frame (Supports 2 Photos + On-Demand Lazy Loading) */}
                   <div className="aspect-[1/1.05] w-full rounded-[16px] bg-stone-100 overflow-hidden relative mb-2.5 flex items-center justify-center">
-                    <AdaptiveImage
-                      src={product.img}
-                      secondarySrc={product.img2}
-                      alt={product.name}
-                      variant="product"
-                      coverMode
-                      enableZoom
-                      hoverScale
-                      fallback={
-                        <div className="flex flex-col items-center justify-center text-stone-400 p-2 text-center">
-                          <ShoppingBag
-                            className="w-8 h-8 mb-1 stroke-1"
-                            style={{ color: palette.accentColor }}
-                          />
-                          <span className="text-[9px] font-bold uppercase tracking-wider text-stone-400">
-                            {displayStoreName}
-                          </span>
-                        </div>
-                      }
+                    <LazyCatalogProductImage
+                      product={product}
+                      displayStoreName={displayStoreName}
+                      accentColor={palette.accentColor}
+                      lazyLoadImages={lazyLoadImages}
                     />
 
                     {/* Top-Left Stock Badge (Exact Reference Style: ✓ Disponible (8)) */}
@@ -931,6 +1098,30 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               );
             })}
           </div>
+
+          {hasMoreProducts && (
+            <div ref={loadMoreSentinelRef} className="pt-4 pb-2 flex flex-col items-center gap-2">
+              <p className="text-xs font-semibold text-stone-500">
+                Mostrando {visibleProducts.length} de {filteredProducts.length} productos
+              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleCount((prev) =>
+                    Math.min(filteredProducts.length, prev + CATALOG_PAGE_SIZE)
+                  )
+                }
+                className="px-6 py-2.5 rounded-full text-xs font-extrabold shadow-xs transition-all cursor-pointer active:scale-95 hover:brightness-95"
+                style={{
+                  backgroundColor: palette.accentColor,
+                  color: palette.accentTextColor,
+                }}
+              >
+                Ver más productos ({filteredProducts.length - visibleProducts.length} restantes)
+              </button>
+            </div>
+          )}
+          </>
         )}
 
         {/* ==================== STORE LOCATIONS & GOOGLE MAPS SECTION ==================== */}
