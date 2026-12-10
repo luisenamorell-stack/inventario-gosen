@@ -1600,7 +1600,10 @@ export const WarehousesView: React.FC<WarehousesViewProps> = ({
       </div>
 
       {/* Content Area */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 max-w-7xl w-full mx-auto">
+      <div
+        key={subTab}
+        className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 max-w-7xl w-full mx-auto animate-tab-fade"
+      >
         {/* TAB 1: EXISTENCIAS POR BODEGA */}
         {subTab === 'stock' && (
           <>

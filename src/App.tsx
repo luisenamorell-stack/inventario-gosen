@@ -148,6 +148,7 @@ import {
   deleteSupplierFromFirestore,
   applyAuditChangesToFirestore,
   recordSaleInFirestore,
+  findMatchingInventoryProductForSaleItem,
   recordCreditPaymentInFirestore,
   updateSaleInFirestore,
   cancelSaleInFirestore,
@@ -1135,7 +1136,7 @@ export const App: React.FC = () => {
         loadInventoryFromIndexedDB(activeCompanyId)
           .then((idbItems) => {
             if (isMounted && idbItems && idbItems.length > 0) {
-              setInventory(idbItems);
+              setInventory((prev) => mergeInventoryUnion(prev, idbItems));
             }
           })
           .catch(() => {});
@@ -1693,13 +1694,9 @@ export const App: React.FC = () => {
             scopeSet.has('inventory') ||
             (snap.explicitDeletedCodes?.length || 0) > 0)
         ) {
-          if (isCloudAuthoritative) {
-            setInventory(snap.inventory);
-          } else {
-            setInventory((prev) =>
-              mergeInventoryUnion(prev, snap.inventory || [], delCodesSet, delIdsSet)
-            );
-          }
+          setInventory((prev) =>
+            mergeInventoryUnion(prev, snap.inventory || [], delCodesSet, delIdsSet)
+          );
         }
         if (
           srvTs > 0 &&
@@ -2859,16 +2856,20 @@ export const App: React.FC = () => {
       const workingByCode = new Map<string, Product>();
       baseInventory.forEach((p) => workingByCode.set(p.code.trim().toLowerCase(), p));
       const updatedByCode = new Map<string, Product>();
+      const updatedById = new Map<string, Product>();
+      const nowStockTs = Date.now();
 
       if (!saleData.skipInventoryDeduction && !saleData.isHistoricalPreApp) {
         for (const soldItem of saleData.items || []) {
-          const key = (soldItem.code || '').trim().toLowerCase();
-          if (!key) continue;
-          const currentProd =
-            workingByCode.get(key) ||
-            baseInventory.find((p) => p.id && soldItem.productId && p.id === soldItem.productId);
+          const currentProd = findMatchingInventoryProductForSaleItem(
+            baseInventory,
+            soldItem,
+            activeCompanyId,
+            workingByCode
+          );
           if (!currentProd) continue;
 
+          const canonicalKey = currentProd.code.trim().toLowerCase();
           const itemTargetWhId = soldItem.warehouseId || saleData.warehouseId;
           const { newStock, newWarehouseStocks } = applyWarehouseStockDelta(
             currentProd,
@@ -2886,24 +2887,39 @@ export const App: React.FC = () => {
             stock: newStock,
             ...(newWarehouseStocks ? { warehouseStocks: newWarehouseStocks } : {}),
             ...(newColorStocks ? { colorStocks: newColorStocks } : {}),
+            updatedAt: nowStockTs,
           };
-          workingByCode.set(key, updatedProd);
-          updatedByCode.set(key, updatedProd);
+          workingByCode.set(canonicalKey, updatedProd);
+          updatedByCode.set(canonicalKey, updatedProd);
+          if (updatedProd.id) {
+            updatedById.set(updatedProd.id, updatedProd);
+          }
         }
       }
-
-      const recorded = await recordSaleInFirestore(payload, baseInventory, activeCompanyId);
 
       if (updatedByCode.size > 0) {
         updatedByCode.forEach((updatedProd) => {
           recordLocalProductSave(updatedProd, updatedProd.code, activeCompanyId);
         });
 
-        // Update local inventory stock & warehouseStocks & cache idempotently
+        // Update local inventory stock & warehouseStocks & cache IMMEDIATELY before awaiting network
         setInventory((prev) => {
           const nextInv = prev.map((prod) => {
             const key = prod.code.trim().toLowerCase();
-            return updatedByCode.get(key) || prod;
+            return updatedByCode.get(key) || (prod.id ? updatedById.get(prod.id) : undefined) || prod;
+          });
+          setCachedInventory(nextInv, nowStockTs, activeCompanyId);
+          return nextInv;
+        });
+      }
+
+      const recorded = await recordSaleInFirestore(payload, baseInventory, activeCompanyId);
+
+      if (updatedByCode.size > 0) {
+        setInventory((prev) => {
+          const nextInv = prev.map((prod) => {
+            const key = prod.code.trim().toLowerCase();
+            return updatedByCode.get(key) || (prod.id ? updatedById.get(prod.id) : undefined) || prod;
           });
           setCachedInventory(nextInv, Date.now(), activeCompanyId);
           return nextInv;
@@ -2942,15 +2958,18 @@ export const App: React.FC = () => {
       baseInventory.forEach((p) => workingByCode.set(p.code.trim().toLowerCase(), p));
       const updatedByCode = new Map<string, Product>();
 
+      const nowCancelTs = Date.now();
       if (!sale.skipInventoryDeduction && !sale.isHistoricalPreApp) {
         for (const soldItem of sale.items || []) {
-          const key = (soldItem.code || '').trim().toLowerCase();
-          if (!key) continue;
-          const currentProd =
-            workingByCode.get(key) ||
-            baseInventory.find((p) => p.id && soldItem.productId && p.id === soldItem.productId);
+          const currentProd = findMatchingInventoryProductForSaleItem(
+            baseInventory,
+            soldItem,
+            activeCompanyId,
+            workingByCode
+          );
           if (!currentProd) continue;
 
+          const canonicalKey = currentProd.code.trim().toLowerCase();
           const itemTargetWhId = soldItem.warehouseId || sale.warehouseId;
           const { newStock, newWarehouseStocks } = applyWarehouseStockDelta(
             currentProd,
@@ -2968,28 +2987,32 @@ export const App: React.FC = () => {
             stock: newStock,
             ...(newWarehouseStocks ? { warehouseStocks: newWarehouseStocks } : {}),
             ...(newColorStocks ? { colorStocks: newColorStocks } : {}),
+            updatedAt: nowCancelTs,
           };
-          workingByCode.set(key, updatedProd);
-          updatedByCode.set(key, updatedProd);
+          workingByCode.set(canonicalKey, updatedProd);
+          updatedByCode.set(canonicalKey, updatedProd);
         }
+      }
+
+      if (updatedByCode.size > 0) {
+        updatedByCode.forEach((updatedProd) => {
+          recordLocalProductSave(updatedProd, updatedProd.code, activeCompanyId);
+        });
+        setInventory((prev) => {
+          const nextInv = prev.map((prod) => {
+            const key = prod.code.trim().toLowerCase();
+            return updatedByCode.get(key) || prod;
+          });
+          setCachedInventory(nextInv, nowCancelTs, activeCompanyId);
+          return nextInv;
+        });
       }
 
       await cancelSaleInFirestore(sale, baseInventory, activeCompanyId);
 
       if (updatedByCode.size > 0) {
         updatedByCode.forEach((updatedProd) => {
-          recordLocalProductSave(updatedProd, updatedProd.code, activeCompanyId);
           pushProductSaveToBackendHub(updatedProd, updatedProd.code, activeCompanyId).catch(() => {});
-        });
-
-        // Restore local inventory stock & warehouseStocks & cache idempotently
-        setInventory((prev) => {
-          const nextInv = prev.map((prod) => {
-            const key = prod.code.trim().toLowerCase();
-            return updatedByCode.get(key) || prod;
-          });
-          setCachedInventory(nextInv, Date.now(), activeCompanyId);
-          return nextInv;
         });
       }
 
@@ -3025,15 +3048,18 @@ export const App: React.FC = () => {
       baseInventory.forEach((p) => workingByCode.set(p.code.trim().toLowerCase(), p));
       const updatedByCode = new Map<string, Product>();
 
+      const nowDelTs = Date.now();
       if (sale.status !== 'cancelled' && !sale.skipInventoryDeduction && !sale.isHistoricalPreApp) {
         for (const soldItem of sale.items || []) {
-          const key = (soldItem.code || '').trim().toLowerCase();
-          if (!key) continue;
-          const currentProd =
-            workingByCode.get(key) ||
-            baseInventory.find((p) => p.id && soldItem.productId && p.id === soldItem.productId);
+          const currentProd = findMatchingInventoryProductForSaleItem(
+            baseInventory,
+            soldItem,
+            activeCompanyId,
+            workingByCode
+          );
           if (!currentProd) continue;
 
+          const canonicalKey = currentProd.code.trim().toLowerCase();
           const itemTargetWhId = soldItem.warehouseId || sale.warehouseId;
           const { newStock, newWarehouseStocks } = applyWarehouseStockDelta(
             currentProd,
@@ -3051,18 +3077,16 @@ export const App: React.FC = () => {
             stock: newStock,
             ...(newWarehouseStocks ? { warehouseStocks: newWarehouseStocks } : {}),
             ...(newColorStocks ? { colorStocks: newColorStocks } : {}),
+            updatedAt: nowDelTs,
           };
-          workingByCode.set(key, updatedProd);
-          updatedByCode.set(key, updatedProd);
+          workingByCode.set(canonicalKey, updatedProd);
+          updatedByCode.set(canonicalKey, updatedProd);
         }
       }
-
-      await deleteSaleAccountInFirestore(sale, baseInventory, activeCompanyId);
 
       if (updatedByCode.size > 0) {
         updatedByCode.forEach((updatedProd) => {
           recordLocalProductSave(updatedProd, updatedProd.code, activeCompanyId);
-          pushProductSaveToBackendHub(updatedProd, updatedProd.code, activeCompanyId).catch(() => {});
         });
 
         setInventory((prev) => {
@@ -3070,8 +3094,16 @@ export const App: React.FC = () => {
             const key = prod.code.trim().toLowerCase();
             return updatedByCode.get(key) || prod;
           });
-          setCachedInventory(nextInv, Date.now(), activeCompanyId);
+          setCachedInventory(nextInv, nowDelTs, activeCompanyId);
           return nextInv;
+        });
+      }
+
+      await deleteSaleAccountInFirestore(sale, baseInventory, activeCompanyId);
+
+      if (updatedByCode.size > 0) {
+        updatedByCode.forEach((updatedProd) => {
+          pushProductSaveToBackendHub(updatedProd, updatedProd.code, activeCompanyId).catch(() => {});
         });
       }
 
@@ -3206,6 +3238,7 @@ export const App: React.FC = () => {
           stock: newStock,
           ...(newWarehouseStocks ? { warehouseStocks: newWarehouseStocks } : {}),
           ...(newColorStocks ? { colorStocks: newColorStocks } : {}),
+          updatedAt: Date.now(),
         };
         workingByCode.set(entry.codeKey, updatedProd);
         updatedByCode.set(entry.codeKey, updatedProd);
@@ -4484,11 +4517,15 @@ export const App: React.FC = () => {
         <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col overflow-hidden relative pb-[64px] md:pb-0">
           <Suspense
             fallback={
-              <div className="flex-1 w-full h-full flex items-center justify-center bg-slate-50 text-slate-500 text-xs font-bold">
+              <div className="flex-1 w-full h-full flex items-center justify-center bg-slate-50 text-slate-500 text-xs font-bold animate-tab-fade">
                 Cargando módulo...
               </div>
             }
           >
+            <div
+              key={activeTabToRender}
+              className="flex-1 min-h-0 min-w-0 w-full flex flex-col overflow-hidden animate-tab-fade"
+            >
             {(() => {
               const matchedCollabForSession =
                 userSession && userSession.role === 'collaborator'
@@ -4802,6 +4839,7 @@ export const App: React.FC = () => {
                 showToast={showToast}
               />
             )}
+            </div>
           </Suspense>
         </div>
 

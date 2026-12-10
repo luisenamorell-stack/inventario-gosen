@@ -1707,7 +1707,18 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
       return;
     }
 
-    const matchedProductInitial = inventory.find((p) => p.id === newDebtProductId);
+    const matchedProductInitial =
+      inventory.find((p) => p.id === newDebtProductId || p.code === newDebtProductId) ||
+      (newDebtCustomCode.trim()
+        ? inventory.find(
+            (p) => p.code.trim().toLowerCase() === newDebtCustomCode.trim().toLowerCase()
+          )
+        : undefined) ||
+      (newDebtCustomItemName.trim()
+        ? inventory.find(
+            (p) => p.name.trim().toLowerCase() === newDebtCustomItemName.trim().toLowerCase()
+          )
+        : undefined);
     if (!newDebtCustomItemName.trim() && !matchedProductInitial) {
       showToast('Ingresa el nombre o descripción del artículo del crédito.', 'warning');
       return;
@@ -7798,7 +7809,7 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
                       type="button"
                       onClick={() => {
                         setNewDebtMode('new');
-                        setNewDebtDeductStock(Boolean(newDebtProductId));
+                        setNewDebtDeductStock(true);
                       }}
                       className={`py-2 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
                         newDebtMode === 'new'
@@ -7972,6 +7983,9 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
                             setNewDebtCustomItemName(prod.name);
                             setNewDebtCustomCode(prod.code);
                             setNewDebtCustomCategory(prod.category || 'General');
+                            if (newDebtMode === 'new') {
+                              setNewDebtDeductStock(true);
+                            }
                             setNewDebtTotalAmount(
                               String(
                                 prod.creditPrice && prod.creditPrice > 0

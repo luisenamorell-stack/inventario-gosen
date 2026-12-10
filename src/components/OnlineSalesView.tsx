@@ -1434,7 +1434,7 @@ export const OnlineSalesView: React.FC<OnlineSalesViewProps> = ({
       {/* SUB-TAB 1: NUEVA VENTA ONLINE / LIVE (POS + BODEGA + GUÍA)            */}
       {/* ==================================================================== */}
       {activeSubTab === 'pos-live' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start animate-tab-fade">
           {/* Left Column (7 cols): Warehouse Selector + Product Catalog */}
           <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-xs p-4 space-y-4">
             {/* Warehouse & Live Channel Selector Bar */}
@@ -2043,7 +2043,7 @@ export const OnlineSalesView: React.FC<OnlineSalesViewProps> = ({
       {/* SUB-TAB 2: PEDIDOS, ENVÍOS Y GUÍAS                                   */}
       {/* ==================================================================== */}
       {activeSubTab === 'orders-guides' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4 animate-tab-fade">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-black text-slate-900">
@@ -2309,7 +2309,7 @@ export const OnlineSalesView: React.FC<OnlineSalesViewProps> = ({
       {/* SUB-TAB 3: DIRECTORIO DE CLIENTES DE LIVES / REDES                   */}
       {/* ==================================================================== */}
       {activeSubTab === 'customers' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4 animate-tab-fade">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-black text-slate-900">
@@ -2397,7 +2397,7 @@ export const OnlineSalesView: React.FC<OnlineSalesViewProps> = ({
       {/* SUB-TAB 4: GASTOS Y GANANCIAS ONLINE (CONTROL FINANCIERO)            */}
       {/* ==================================================================== */}
       {activeSubTab === 'finance-pnl' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start animate-tab-fade">
           {/* Left: Register Online Expense Form */}
           <form
             onSubmit={handleSaveOnlineExpense}

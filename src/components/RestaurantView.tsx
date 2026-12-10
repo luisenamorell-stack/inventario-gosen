@@ -1364,7 +1364,7 @@ export const RestaurantView: React.FC<RestaurantViewProps> = ({
       {/* SUB-TAB 1: SALÓN Y MESAS (VISUAL FLOORPLAN)                           */}
       {/* ===================================================================== */}
       {subTab === 'floor' && (
-        <div className="flex-1 min-h-0 overflow-y-auto scroll-container p-3 sm:p-6 space-y-5 pb-24">
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-container p-3 sm:p-6 space-y-5 pb-24 animate-tab-fade">
           {/* KPI Summary Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs">
@@ -1699,7 +1699,7 @@ export const RestaurantView: React.FC<RestaurantViewProps> = ({
       {/* SUB-TAB 2: PEDIDO DE MESA (MENU + ORDEN + COMANDA + COBRO POS)        */}
       {/* ===================================================================== */}
       {subTab === 'order' && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden animate-tab-fade">
           {!activeOrder ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-4">
               <div className="w-16 h-16 rounded-3xl bg-orange-100 text-orange-600 flex items-center justify-center">
@@ -2163,7 +2163,7 @@ export const RestaurantView: React.FC<RestaurantViewProps> = ({
       {/* SUB-TAB 3: COMANDERA COCINA (KITCHEN DISPLAY SYSTEM)                  */}
       {/* ===================================================================== */}
       {subTab === 'kitchen' && (
-        <div className="flex-1 min-h-0 overflow-y-auto scroll-container p-3 sm:p-6 space-y-4 pb-24">
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-container p-3 sm:p-6 space-y-4 pb-24 animate-tab-fade">
           {/* Kitchen Toolbar */}
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-1.5 overflow-x-auto">

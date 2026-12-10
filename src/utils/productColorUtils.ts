@@ -247,17 +247,43 @@ export function applyColorStockDelta(
     nextMap[k] = Math.max(0, Math.round(Number(v) || 0));
   }
 
-  const targetLower = String(selectedColor || '').trim().toLowerCase();
-  if (!targetLower || delta === 0) {
+  if (delta === 0) {
     return nextMap;
   }
 
-  const matchedKey = Object.keys(nextMap).find(
-    (k) => k.trim().toLowerCase() === targetLower
-  );
+  const targetLower = String(selectedColor || '').trim().toLowerCase();
+  const matchedKey = targetLower
+    ? Object.keys(nextMap).find((k) => k.trim().toLowerCase() === targetLower)
+    : undefined;
 
+  if (delta > 0) {
+    const keyToAdd = matchedKey || Object.keys(nextMap)[0];
+    if (keyToAdd) {
+      nextMap[keyToAdd] = Math.max(0, Math.round((nextMap[keyToAdd] || 0) + delta));
+    }
+    return nextMap;
+  }
+
+  // delta < 0 (sale deduction)
+  let remainingToDeduct = Math.abs(Math.round(delta));
   if (matchedKey) {
-    nextMap[matchedKey] = Math.max(0, Math.round((nextMap[matchedKey] || 0) + delta));
+    const avail = Math.max(0, Math.round(nextMap[matchedKey] || 0));
+    const deduct = Math.min(avail, remainingToDeduct);
+    nextMap[matchedKey] = avail - deduct;
+    remainingToDeduct -= deduct;
+  }
+
+  if (remainingToDeduct > 0) {
+    const sortedKeys = Object.keys(nextMap)
+      .filter((k) => k !== matchedKey && (nextMap[k] || 0) > 0)
+      .sort((a, b) => (nextMap[b] || 0) - (nextMap[a] || 0));
+    for (const k of sortedKeys) {
+      if (remainingToDeduct <= 0) break;
+      const avail = Math.max(0, Math.round(nextMap[k] || 0));
+      const deduct = Math.min(avail, remainingToDeduct);
+      nextMap[k] = avail - deduct;
+      remainingToDeduct -= deduct;
+    }
   }
 
   return nextMap;

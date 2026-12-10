@@ -267,6 +267,87 @@
   animation: gosenStepRipple 1.05s ease-out infinite;
 }
 
+/* Smooth Tab & Modal Dialog Fade-In Transitions */
+@keyframes gosenTabFadeIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes gosenModalOverlayFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes gosenModalContentFadeIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-tab-fade {
+  animation: gosenTabFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
+.animate-modal-overlay,
+.animate-in.fade-in {
+  animation: gosenModalOverlayFadeIn 0.18s ease-out both;
+}
+
+.animate-modal-content,
+.animate-in.zoom-in,
+.animate-in.zoom-in-95,
+.animate-in.fade-in.zoom-in,
+.animate-in.fade-in.zoom-in-95 {
+  animation: gosenModalContentFadeIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Automatically animate all modal dialog backdrops and dialog containers across the app */
+div.fixed.inset-0[class*="bg-slate-900/"],
+div.fixed.inset-0[class*="bg-slate-950/"],
+div.fixed.inset-0[class*="bg-black/"] {
+  animation: gosenModalOverlayFadeIn 0.18s ease-out both;
+}
+
+div.fixed.inset-0[class*="bg-slate-900/"] > div,
+div.fixed.inset-0[class*="bg-slate-950/"] > div,
+div.fixed.inset-0[class*="bg-black/"] > div,
+div.fixed.inset-0[class*="bg-slate-900/"] > form,
+div.fixed.inset-0[class*="bg-slate-950/"] > form,
+div.fixed.inset-0[class*="bg-black/"] > form {
+  animation: gosenModalContentFadeIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-tab-fade,
+  .animate-modal-overlay,
+  .animate-modal-content,
+  .animate-in,
+  div.fixed.inset-0[class*="bg-slate-900/"],
+  div.fixed.inset-0[class*="bg-slate-950/"],
+  div.fixed.inset-0[class*="bg-black/"],
+  div.fixed.inset-0[class*="bg-slate-900/"] > div,
+  div.fixed.inset-0[class*="bg-slate-950/"] > div,
+  div.fixed.inset-0[class*="bg-black/"] > div {
+    animation: none !important;
+  }
+}
+
 /* Print Styles */
 @media print {
   html,

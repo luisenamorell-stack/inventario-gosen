@@ -854,7 +854,10 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       {/* Main Content */}
       {activeSubTab === 'create' ? (
         /* ==================== CREATE PURCHASE INVOICE VIEW ==================== */
-        <div className="flex-1 min-h-0 h-full w-full overflow-y-auto scroll-container p-3 sm:p-6 space-y-4 sm:space-y-5 pb-36 md:pb-24">
+        <div
+          key="purchases-create"
+          className="flex-1 min-h-0 h-full w-full overflow-y-auto scroll-container p-3 sm:p-6 space-y-4 sm:space-y-5 pb-36 md:pb-24 animate-tab-fade"
+        >
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Left 2 Cols: Invoice Header & Product Details Table */}
             <div className="lg:col-span-2 space-y-5">
@@ -1482,7 +1485,10 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         </div>
       ) : (
         /* ==================== INVOICE HISTORY VIEW ==================== */
-        <div className="flex-1 min-h-0 h-full w-full overflow-y-auto scroll-container p-3 sm:p-6 space-y-4 sm:space-y-5 pb-36 md:pb-24">
+        <div
+          key="purchases-history"
+          className="flex-1 min-h-0 h-full w-full overflow-y-auto scroll-container p-3 sm:p-6 space-y-4 sm:space-y-5 pb-36 md:pb-24 animate-tab-fade"
+        >
           {/* KPI Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-xs flex items-center justify-between">

@@ -3956,6 +3956,10 @@ export const SalesView: React.FC<SalesViewProps> = ({
       )}
 
       {/* Main Content Area */}
+      <div
+        key={effectiveSubTab}
+        className="flex-1 min-h-0 min-w-0 w-full flex flex-col overflow-hidden animate-tab-fade"
+      >
       {effectiveSubTab === 'cash-register' ||
       effectiveSubTab === 'credits' ||
       effectiveSubTab === 'expenses' ||
@@ -7572,6 +7576,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
           </div>
         </div>
       )}
+      </div>
 
       {/* ==================== TICKET / RECEIPT + CREDIT CONTRACT MODAL ==================== */}
       {showReceiptModal && completedSale && (

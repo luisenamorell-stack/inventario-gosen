@@ -1306,10 +1306,13 @@ export function applyPendingMutationsToInventory(
     const memImg2 = memoryImage2Map.get(`${slug}__${codeKey}`);
 
     // When merging local cache (fromServer === false), mut.upserts wins over stale cache.
-    // When merging fresh server items (fromServer === true), mut.upserts ONLY wins if the item
-    // does not exist on the server yet or has pending unsynced local changes (unsyncedSet.has(codeKey)).
-    // Otherwise, the fresh Firestore server document is authoritative and refreshes mut.upserts!
-    const preferUpsert = !fromServer || !existing || unsyncedSet.has(codeKey);
+    // When merging fresh server items (fromServer === true), mut.upserts wins if the item
+    // does not exist on the server yet, has pending unsynced local changes (unsyncedSet.has(codeKey)),
+    // or has a strictly newer updatedAt timestamp than the incoming server document.
+    const upsertTs = Number(upserted.updatedAt) || 0;
+    const existTs = existing ? Number(existing.updatedAt) || 0 : 0;
+    const preferUpsert =
+      !fromServer || !existing || unsyncedSet.has(codeKey) || (upsertTs > 0 && upsertTs > existTs);
 
     if (!preferUpsert && existing) {
       const mergedServerItem: Product = {
@@ -2925,7 +2928,11 @@ export function mergeInventoryUnion(
     }
     const exTs = Number(existing.updatedAt || 0);
     const inTs = Number(item.updatedAt || 0);
-    if (inTs >= exTs) {
+    const incomingWins =
+      inTs > exTs ||
+      exTs === 0 ||
+      (inTs === exTs && Number(item.stock) === Number(existing.stock));
+    if (incomingWins) {
       map.set(ck, {
         ...existing,
         ...item,
@@ -3429,7 +3436,7 @@ export async function pushProductSaveToBackendHub(
   companyId = getActiveCompanyId(),
   products?: Product[]
 ): Promise<void> {
-  if (typeof window === 'undefined' || !hasBackendAuthSession) return;
+  if (typeof window === 'undefined') return;
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
   const body = {
     companyId: slug,
@@ -3446,8 +3453,11 @@ export async function pushProductSaveToBackendHub(
     });
     if (res.status === 401) {
       hasBackendAuthSession = false;
+      pendingHubQueue.push({ url: '/api/cloud-sync/product-save', body });
     } else if (!res.ok) {
       pendingHubQueue.push({ url: '/api/cloud-sync/product-save', body });
+    } else {
+      hasBackendAuthSession = true;
     }
   } catch {
     pendingHubQueue.push({ url: '/api/cloud-sync/product-save', body });
@@ -5733,6 +5743,71 @@ export function subscribeToSales(
   );
 }
 
+export function findMatchingInventoryProductForSaleItem(
+  inventory: Product[],
+  item: { productId?: string; code?: string; name?: string },
+  companyId = getActiveCompanyId(),
+  workingByCode?: Map<string, Product>
+): Product | undefined {
+  if (!Array.isArray(inventory) || inventory.length === 0) return undefined;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const rawCode = String(item.code || '').trim();
+  const cleanCode = rawCode.toLowerCase();
+  const cleanProductId = String(item.productId || '').trim();
+  const cleanName = String(item.name || '').trim().toLowerCase();
+
+  // 1. Exact code match in workingByCode or inventory
+  if (cleanCode && cleanCode !== 'credito') {
+    if (workingByCode && workingByCode.has(cleanCode)) {
+      return workingByCode.get(cleanCode);
+    }
+    const byExactCode = inventory.find((p) => (p.code || '').trim().toLowerCase() === cleanCode);
+    if (byExactCode) {
+      const ck = byExactCode.code.trim().toLowerCase();
+      return (workingByCode && workingByCode.get(ck)) || byExactCode;
+    }
+  }
+
+  // 2. Exact productId match (id or scoped docId or code)
+  if (cleanProductId && !cleanProductId.startsWith('custom_')) {
+    const byId = inventory.find(
+      (p) =>
+        p.id === cleanProductId ||
+        getScopedDocId(p.code, slug) === cleanProductId ||
+        (p.code || '').trim().toLowerCase() === cleanProductId.toLowerCase()
+    );
+    if (byId) {
+      const ck = byId.code.trim().toLowerCase();
+      return (workingByCode && workingByCode.get(ck)) || byId;
+    }
+  }
+
+  // 3. Numeric code match ignoring leading zeros (e.g. "015" === "15")
+  if (cleanCode && /^\d+$/.test(cleanCode)) {
+    const strippedCode = cleanCode.replace(/^0+/, '') || '0';
+    const byNumCode = inventory.find((p) => {
+      const pCode = (p.code || '').trim().toLowerCase();
+      if (!/^\d+$/.test(pCode)) return false;
+      return (pCode.replace(/^0+/, '') || '0') === strippedCode;
+    });
+    if (byNumCode) {
+      const ck = byNumCode.code.trim().toLowerCase();
+      return (workingByCode && workingByCode.get(ck)) || byNumCode;
+    }
+  }
+
+  // 4. Exact product name match (handles manual credit accounts or items where code is 'CREDITO' or altered)
+  if (cleanName) {
+    const byName = inventory.find((p) => (p.name || '').trim().toLowerCase() === cleanName);
+    if (byName) {
+      const ck = byName.code.trim().toLowerCase();
+      return (workingByCode && workingByCode.get(ck)) || byName;
+    }
+  }
+
+  return undefined;
+}
+
 export async function recordSaleInFirestore(
   saleData: Omit<SaleRecord, 'id'>,
   currentInventory: Product[],
@@ -5881,6 +5956,7 @@ export async function recordSaleInFirestore(
 
   if (!saleData.skipInventoryDeduction && !saleData.isHistoricalPreApp) {
     try {
+      const nowStockTs = Date.now();
       const storeWhData = getCachedStoreWarehouses(slug);
       const activeWhList = storeWhData.warehouses || getDefaultWarehousesForStore();
       const workingByCode = new Map<string, Product>();
@@ -5890,14 +5966,21 @@ export async function recordSaleInFirestore(
 
       const qtyByCodeAndWh = new Map<
         string,
-        { codeKey: string; warehouseId?: string; qty: number; item: SaleRecord['items'][number] }
+        { codeKey: string; warehouseId?: string; qty: number; item: SaleRecord['items'][number]; matchedProd?: Product }
       >();
 
       for (const item of saleData.items || []) {
-        const codeKey = item.code.trim().toLowerCase();
+        const matchedProd = findMatchingInventoryProductForSaleItem(
+          currentInventory,
+          item,
+          slug,
+          workingByCode
+        );
+        const codeKey = (matchedProd ? matchedProd.code : item.code || '').trim().toLowerCase();
         if (!codeKey) continue;
         const itemWhId = item.warehouseId || saleData.warehouseId;
-        const groupKey = `${codeKey}__${itemWhId || '__default__'}`;
+        const cleanCol = (item.selectedColor || '').trim().toLowerCase();
+        const groupKey = `${codeKey}__${itemWhId || '__default__'}__${cleanCol}`;
         const prev = qtyByCodeAndWh.get(groupKey);
         if (prev) {
           prev.qty += Number(item.quantity) || 1;
@@ -5907,18 +5990,21 @@ export async function recordSaleInFirestore(
             warehouseId: itemWhId,
             qty: Number(item.quantity) || 1,
             item,
+            matchedProd,
           });
         }
       }
 
-      for (const { codeKey, warehouseId: itemWhId, qty, item } of qtyByCodeAndWh.values()) {
+      for (const { codeKey, warehouseId: itemWhId, qty, item, matchedProd } of qtyByCodeAndWh.values()) {
         const currentProd =
           workingByCode.get(codeKey) ||
-          currentInventory.find((p) => item.productId && p.id === item.productId);
-        if (!currentProd && item.code.trim().toUpperCase() === 'CREDITO') {
+          matchedProd ||
+          findMatchingInventoryProductForSaleItem(currentInventory, item, slug, workingByCode);
+        if (!currentProd && (item.code || '').trim().toUpperCase() === 'CREDITO') {
           continue;
         }
         const rawCode = currentProd?.code || item.code;
+        const canonicalCodeKey = rawCode.trim().toLowerCase();
         const canonicalDocId = getScopedDocId(rawCode, slug);
         const productRef = doc(db, 'inventory', canonicalDocId);
 
@@ -5936,10 +6022,12 @@ export async function recordSaleInFirestore(
               stock: newStock,
               ...(newWarehouseStocks ? { warehouseStocks: newWarehouseStocks } : {}),
               ...(newColorStocks ? { colorStocks: newColorStocks } : {}),
+              updatedAt: nowStockTs,
             }
           : undefined;
         if (updatedProd) {
-          workingByCode.set(codeKey, updatedProd);
+          workingByCode.set(canonicalCodeKey, updatedProd);
+          recordLocalProductSave(updatedProd, updatedProd.code, slug);
         }
 
         const productPayload: Record<string, any> = {
@@ -5952,7 +6040,7 @@ export async function recordSaleInFirestore(
           stock: newStock,
           ...(newWarehouseStocks ? { warehouseStocks: newWarehouseStocks } : {}),
           ...(newColorStocks ? { colorStocks: newColorStocks } : {}),
-          updatedAt: Date.now(),
+          updatedAt: nowStockTs,
         };
 
         const altRef =
@@ -5971,11 +6059,17 @@ export async function recordSaleInFirestore(
         }
         const ck = String(entry.payload.code || '').trim().toLowerCase();
         const fullProd = workingByCode.get(ck);
-        hubUpdatedProducts.push(
-          fullProd
-            ? { ...fullProd, ...entry.payload, id: fullProd.id || docIdKey }
-            : ({ id: docIdKey, ...entry.payload } as Product)
-        );
+        const finalMergedProd: Product = fullProd
+          ? { ...fullProd, ...entry.payload, id: fullProd.id || docIdKey }
+          : ({ id: docIdKey, ...entry.payload } as Product);
+        hubUpdatedProducts.push(finalMergedProd);
+        recordLocalProductSave(finalMergedProd, finalMergedProd.code, slug);
+      }
+
+      if (hubUpdatedProducts.length > 0) {
+        const nextInvCache = Array.from(workingByCode.values());
+        setCachedInventory(nextInvCache, nowStockTs, slug);
+        saveInventoryToIndexedDB(nextInvCache, slug).catch(() => {});
       }
     } catch (invPrepError) {
       console.warn('Warning preparing inventory stock deduction after sale:', invPrepError);
@@ -6017,6 +6111,10 @@ export async function recordSaleInFirestore(
     try {
       await touchInventorySyncStamp(invBatch, slug);
       await withFirestoreTimeout(invBatch.commit(), 2500);
+      markProductsSyncedToCloud(
+        hubUpdatedProducts.map((p) => p.code),
+        slug
+      );
     } catch (invError) {
       console.warn('Warning updating inventory stock in Firestore after sale:', invError);
     }
@@ -9487,9 +9585,6 @@ export function getProductStockInWarehouse(
   }
 
   if (warehouseId === mainWhId) {
-    if (map[mainWhId] !== undefined) {
-      return Math.max(0, Math.round(Number(map[mainWhId]) || 0));
-    }
     return Math.max(0, totalStock - otherWarehousesSum);
   }
 
@@ -9503,42 +9598,73 @@ export function applyWarehouseStockDelta(
   warehouses: WarehouseLocation[] = getDefaultWarehousesForStore()
 ): { newStock: number; newWarehouseStocks?: Record<string, number> } {
   const currentTotal = product ? Math.max(0, Math.round(Number(product.stock) || 0)) : 0;
-  const newStock = Math.max(0, Math.round(currentTotal + delta));
+  const targetNewStock = Math.max(0, Math.round(currentTotal + delta));
 
   if (!product) {
-    return { newStock };
+    return { newStock: targetNewStock };
   }
 
   const mainWh = warehouses.find((w) => w.isMainSalesFloor) || warehouses[0];
   const mainWhId = mainWh ? mainWh.id : 'principal';
   const targetWhId = warehouseId || mainWhId;
 
-  // If the product has no warehouseStocks yet and the sale is from the main sales floor,
-  // we only need to updatewarehouseStocks if it already exists; if it's from another warehouse
-  // or warehouseStocks is already populated, compute the full breakdown map cleanly.
   const hasExplicitMap =
     product.warehouseStocks && Object.keys(product.warehouseStocks).length > 0;
 
   if (!hasExplicitMap && targetWhId === mainWhId) {
-    return { newStock };
+    return { newStock: targetNewStock };
   }
 
-  const nextMap: Record<string, number> = { ...(product.warehouseStocks || {}) };
+  const nextMap: Record<string, number> = {};
+  for (const [k, v] of Object.entries(product.warehouseStocks || {})) {
+    nextMap[k] = Math.max(0, Math.round(Number(v) || 0));
+  }
   for (const wh of warehouses) {
-    nextMap[wh.id] = getProductStockInWarehouse(product, wh.id, warehouses);
+    if (nextMap[wh.id] === undefined) {
+      nextMap[wh.id] = getProductStockInWarehouse(product, wh.id, warehouses);
+    }
+  }
+  if (nextMap[targetWhId] === undefined) {
+    nextMap[targetWhId] = getProductStockInWarehouse(product, targetWhId, warehouses);
   }
 
-  const currentInTarget = nextMap[targetWhId] ?? getProductStockInWarehouse(product, targetWhId, warehouses);
+  // Reconcile pre-delta warehouse map sum with authoritative product.stock (currentTotal)
+  // so stale warehouseStocks entries can NEVER prevent stock from subtracting
+  const preSum = Object.values(nextMap).reduce(
+    (acc, v) => acc + Math.max(0, Math.round(Number(v) || 0)),
+    0
+  );
+  if (preSum < currentTotal) {
+    const reconcileWhId = nextMap[mainWhId] !== undefined ? mainWhId : targetWhId;
+    nextMap[reconcileWhId] = Math.max(0, Math.round(Number(nextMap[reconcileWhId]) || 0)) + (currentTotal - preSum);
+  } else if (preSum > currentTotal) {
+    let excess = preSum - currentTotal;
+    const keysOrder = [
+      mainWhId,
+      targetWhId,
+      ...Object.keys(nextMap).filter((k) => k !== mainWhId && k !== targetWhId),
+    ];
+    for (const k of keysOrder) {
+      if (excess <= 0) break;
+      const avail = Math.max(0, Math.round(Number(nextMap[k]) || 0));
+      if (avail > 0) {
+        const reduceBy = Math.min(avail, excess);
+        nextMap[k] = avail - reduceBy;
+        excess -= reduceBy;
+      }
+    }
+  }
+
+  // Now apply the delta to targetWhId (and overflow to other warehouses if delta < 0)
+  const currentInTarget = Math.max(0, Math.round(Number(nextMap[targetWhId]) || 0));
   if (delta >= 0) {
     nextMap[targetWhId] = Math.max(0, Math.round(currentInTarget + delta));
   } else {
     let remainingToDeduct = Math.abs(Math.round(delta));
-    const deductFromTarget = Math.min(Math.max(0, currentInTarget), remainingToDeduct);
+    const deductFromTarget = Math.min(currentInTarget, remainingToDeduct);
     nextMap[targetWhId] = Math.max(0, currentInTarget - deductFromTarget);
     remainingToDeduct -= deductFromTarget;
 
-    // If the target warehouse did not have enough units to cover the full deduction,
-    // deduct the remaining shortfall from other warehouses that have stock > 0
     if (remainingToDeduct > 0) {
       for (const k of Object.keys(nextMap)) {
         if (k === targetWhId || remainingToDeduct <= 0) continue;
@@ -9552,14 +9678,20 @@ export function applyWarehouseStockDelta(
     }
   }
 
-  // Recompute total stock as sum of all warehouses so they always match
-  const sumAll = Object.values(nextMap).reduce(
+  // Final guarantee: sum of nextMap must equal targetNewStock
+  const postSum = Object.values(nextMap).reduce(
     (acc, v) => acc + Math.max(0, Math.round(Number(v) || 0)),
     0
   );
+  if (postSum !== targetNewStock) {
+    for (const k of Object.keys(nextMap)) {
+      nextMap[k] = 0;
+    }
+    nextMap[targetWhId] = targetNewStock;
+  }
 
   return {
-    newStock: sumAll,
+    newStock: targetNewStock,
     newWarehouseStocks: nextMap,
   };
 }
