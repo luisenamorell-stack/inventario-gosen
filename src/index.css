@@ -271,11 +271,9 @@
 @keyframes gosenTabFadeIn {
   0% {
     opacity: 0;
-    transform: translate3d(0, 6px, 0);
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -291,46 +289,45 @@
 @keyframes gosenModalContentFadeIn {
   0% {
     opacity: 0;
-    transform: translate3d(0, 8px, 0) scale(0.96);
+    transform: scale(0.97);
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: scale(1);
   }
 }
 
 .animate-tab-fade {
-  animation: gosenTabFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity, transform;
+  animation: gosenTabFadeIn 0.2s ease-out;
 }
 
-.animate-modal-overlay,
-.animate-in.fade-in {
-  animation: gosenModalOverlayFadeIn 0.18s ease-out both;
+.animate-modal-overlay:not(.opacity-0):not(.pointer-events-none),
+.animate-in.fade-in:not(.opacity-0):not(.pointer-events-none) {
+  animation: gosenModalOverlayFadeIn 0.18s ease-out;
 }
 
-.animate-modal-content,
-.animate-in.zoom-in,
-.animate-in.zoom-in-95,
-.animate-in.fade-in.zoom-in,
-.animate-in.fade-in.zoom-in-95 {
-  animation: gosenModalContentFadeIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+.animate-modal-content:not(.opacity-0):not(.pointer-events-none),
+.animate-in.zoom-in:not(.opacity-0):not(.pointer-events-none),
+.animate-in.zoom-in-95:not(.opacity-0):not(.pointer-events-none),
+.animate-in.fade-in.zoom-in:not(.opacity-0):not(.pointer-events-none),
+.animate-in.fade-in.zoom-in-95:not(.opacity-0):not(.pointer-events-none) {
+  animation: gosenModalContentFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Automatically animate all modal dialog backdrops and dialog containers across the app */
-div.fixed.inset-0[class*="bg-slate-900/"],
-div.fixed.inset-0[class*="bg-slate-950/"],
-div.fixed.inset-0[class*="bg-black/"] {
-  animation: gosenModalOverlayFadeIn 0.18s ease-out both;
+/* Automatically animate active modal dialog backdrops and dialog containers across the app */
+div.fixed.inset-0[class*="bg-slate-900/"]:not(.opacity-0):not(.pointer-events-none),
+div.fixed.inset-0[class*="bg-slate-950/"]:not(.opacity-0):not(.pointer-events-none),
+div.fixed.inset-0[class*="bg-black/"]:not(.opacity-0):not(.pointer-events-none) {
+  animation: gosenModalOverlayFadeIn 0.18s ease-out;
 }
 
-div.fixed.inset-0[class*="bg-slate-900/"] > div,
-div.fixed.inset-0[class*="bg-slate-950/"] > div,
-div.fixed.inset-0[class*="bg-black/"] > div,
-div.fixed.inset-0[class*="bg-slate-900/"] > form,
-div.fixed.inset-0[class*="bg-slate-950/"] > form,
-div.fixed.inset-0[class*="bg-black/"] > form {
-  animation: gosenModalContentFadeIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+div.fixed.inset-0[class*="bg-slate-900/"]:not(.opacity-0):not(.pointer-events-none) > div,
+div.fixed.inset-0[class*="bg-slate-950/"]:not(.opacity-0):not(.pointer-events-none) > div,
+div.fixed.inset-0[class*="bg-black/"]:not(.opacity-0):not(.pointer-events-none) > div,
+div.fixed.inset-0[class*="bg-slate-900/"]:not(.opacity-0):not(.pointer-events-none) > form,
+div.fixed.inset-0[class*="bg-slate-950/"]:not(.opacity-0):not(.pointer-events-none) > form,
+div.fixed.inset-0[class*="bg-black/"]:not(.opacity-0):not(.pointer-events-none) > form {
+  animation: gosenModalContentFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

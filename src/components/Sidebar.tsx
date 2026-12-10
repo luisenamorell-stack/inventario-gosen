@@ -255,15 +255,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* ============================================================== */}
       {/* 1. MOBILE & TABLET BACKDROP OVERLAY (< md)                     */}
       {/* ============================================================== */}
-      <div
-        className={`fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-40 transition-opacity duration-350 ease-in-out md:hidden ${
-          isMobileOpen
-            ? 'opacity-100 pointer-events-auto'
-            : 'opacity-0 pointer-events-none'
-        }`}
-        onClick={onCloseMobile}
-        aria-hidden="true"
-      />
+      {isMobileOpen && (
+        <div
+          className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-40 transition-opacity duration-200 ease-out md:hidden opacity-100 pointer-events-auto"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
 
       {/* ============================================================== */}
       {/* 2. MOBILE & TABLET DRAWER (< md)                               */}
