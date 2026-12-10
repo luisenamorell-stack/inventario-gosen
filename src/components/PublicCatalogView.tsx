@@ -183,6 +183,8 @@ interface PublicCatalogViewProps {
   isAdminPreview?: boolean;
   lazyLoadImages?: boolean;
   onRetryLoad?: () => void;
+  initialCategory?: string | null;
+  initialOnlyInStock?: boolean;
 }
 
 export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
@@ -193,7 +195,40 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   isAdminPreview = false,
   lazyLoadImages = false,
   onRetryLoad,
+  initialCategory,
+  initialOnlyInStock,
 }) => {
+  // Detect single-category locked catalog link (?categoria=Lavadoras or Admin Preview category)
+  const lockedCategory = useMemo(() => {
+    const propCat = String(initialCategory || '').trim();
+    if (propCat && propCat.toLowerCase() !== 'all') return propCat;
+    if (isAdminPreview || typeof window === 'undefined') return '';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw =
+        params.get('categoria') ||
+        params.get('cat') ||
+        params.get('category') ||
+        '';
+      const cleaned = raw.trim();
+      return cleaned && cleaned.toLowerCase() !== 'all' ? cleaned : '';
+    } catch {
+      return '';
+    }
+  }, [initialCategory, isAdminPreview]);
+
+  const initialStockFilterFromUrl = useMemo<'all' | 'inStock'>(() => {
+    if (initialOnlyInStock) return 'inStock';
+    if (isAdminPreview || typeof window === 'undefined') return 'all';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const disp = (params.get('disponible') || params.get('stock') || '').trim().toLowerCase();
+      return disp === '1' || disp === 'true' || disp === 'si' ? 'inStock' : 'all';
+    } catch {
+      return 'all';
+    }
+  }, [initialOnlyInStock, isAdminPreview]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -272,43 +307,65 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   };
 
   // Stock Filter State ('all' shows full inventory, 'inStock' shows items with stock > 0)
-  const [stockFilter, setStockFilter] = useState<'all' | 'inStock'>('all');
+  const [stockFilter, setStockFilter] = useState<'all' | 'inStock'>(initialStockFilterFromUrl);
+
+  useEffect(() => {
+    setStockFilter(initialStockFilterFromUrl);
+  }, [initialStockFilterFromUrl]);
+
+  // When opened via a single-category link (?categoria=Lavadoras), scope the entire view to ONLY that category
+  const scopedInventory = useMemo(() => {
+    if (!lockedCategory) return inventory;
+    const targetNorm = normalizeCatalogSearchText(lockedCategory);
+    return inventory.filter(
+      (p) => normalizeCatalogSearchText(p.category || '') === targetNorm
+    );
+  }, [inventory, lockedCategory]);
+
+  const lockedCategoryDisplayName = useMemo(() => {
+    if (!lockedCategory) return '';
+    const firstMatch = scopedInventory.find((p) => p.category && p.category.trim());
+    return firstMatch?.category?.trim() || lockedCategory;
+  }, [lockedCategory, scopedInventory]);
 
   // Filtered inventory by stock state
   const baseInventory = useMemo(() => {
     if (stockFilter === 'inStock') {
-      return inventory.filter((p) => (Number(p.stock) || 0) > 0);
+      return scopedInventory.filter((p) => (Number(p.stock) || 0) > 0);
     }
-    return inventory;
-  }, [inventory, stockFilter]);
+    return scopedInventory;
+  }, [scopedInventory, stockFilter]);
 
-  // Categories list from full inventory
+  // Categories list from full inventory (only shown when NOT in single-category locked mode)
   const categories = useMemo(() => {
+    if (lockedCategory) return [];
     const set = new Set<string>();
-    inventory.forEach((p) => {
+    scopedInventory.forEach((p) => {
       if (p.category) set.add(p.category);
     });
     return Array.from(set).sort();
-  }, [inventory]);
+  }, [scopedInventory, lockedCategory]);
 
   // Count of items with available stock (> 0)
   const inStockCount = useMemo(() => {
-    return inventory.filter((p) => (Number(p.stock) || 0) > 0).length;
-  }, [inventory]);
+    return scopedInventory.filter((p) => (Number(p.stock) || 0) > 0).length;
+  }, [scopedInventory]);
 
   // Filtered catalog by search, category, and stock filter (accent-insensitive & null-safe)
   const filteredProducts = useMemo(() => {
     const q = normalizeCatalogSearchText(searchQuery);
     const terms = q ? q.split(/\s+/).filter(Boolean) : [];
     return baseInventory.filter((p) => {
-      if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
+      if (!lockedCategory && selectedCategory !== 'all' && p.category !== selectedCategory) {
+        return false;
+      }
       if (terms.length === 0) return true;
       const haystack = normalizeCatalogSearchText(
         `${p.name || ''} ${p.code || ''} ${p.category || ''} ${getProductColors(p).join(' ')}`
       );
       return terms.every((t) => haystack.includes(t));
     });
-  }, [baseInventory, selectedCategory, searchQuery]);
+  }, [baseInventory, lockedCategory, selectedCategory, searchQuery]);
 
   // Paginate grid rendering so mobile devices & WhatsApp in-app browsers never crash on large catalogs (450-3500+ items)
   const [visibleCount, setVisibleCount] = useState<number>(CATALOG_PAGE_SIZE);
@@ -526,8 +583,11 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     }
   };
 
-  // Subtitle: Default to "Catálogo de productos" like the reference image unless a custom store tagline is set
+  // Subtitle: Show focused category when opened via single-category link, otherwise store tagline
   const catalogSubtitle = useMemo(() => {
+    if (lockedCategoryDisplayName) {
+      return `Catálogo · ${lockedCategoryDisplayName.toUpperCase()}`;
+    }
     const raw = (storeSettings.tagline || '').trim();
     if (
       !raw ||
@@ -538,7 +598,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       return 'Catálogo de productos';
     }
     return raw;
-  }, [storeSettings.tagline]);
+  }, [storeSettings.tagline, lockedCategoryDisplayName]);
 
   // Initials fallback when no logo image is uploaded
   const storeInitials = useMemo(() => {
@@ -760,7 +820,11 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           />
           <input
             type="text"
-            placeholder="Buscar producto..."
+            placeholder={
+              lockedCategoryDisplayName
+                ? `Buscar en ${lockedCategoryDisplayName}...`
+                : 'Buscar producto...'
+            }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-11 pr-10 py-3 bg-white rounded-full text-xs sm:text-sm text-stone-900 placeholder-stone-400 focus:outline-none shadow-2xs font-medium transition-all"
@@ -780,6 +844,22 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
 
         {/* Stock Filter + Category Filter Pills Row */}
         <div className="flex items-center gap-2 overflow-x-auto py-1 scrollbar-none">
+          {lockedCategoryDisplayName && (
+            <span
+              className="px-3.5 py-1.5 rounded-full text-xs font-extrabold uppercase whitespace-nowrap shrink-0 shadow-2xs inline-flex items-center gap-1.5"
+              style={{
+                backgroundColor: palette.accentColor,
+                color: palette.accentTextColor,
+                border: `1.5px solid ${palette.accentColor}`,
+              }}
+            >
+              <Tag className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {lockedCategoryDisplayName} ({scopedInventory.length})
+              </span>
+            </span>
+          )}
+
           {/* Stock Disponible Toggle Pill */}
           <button
             type="button"
@@ -809,43 +889,21 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             </span>
           </button>
 
-          <span
-            className="h-4 w-[1.5px] shrink-0 rounded-full"
-            style={{ backgroundColor: palette.pillBorder }}
-          />
+          {!lockedCategory && (
+            <>
+              <span
+                className="h-4 w-[1.5px] shrink-0 rounded-full"
+                style={{ backgroundColor: palette.pillBorder }}
+              />
 
-          <button
-            onClick={() => {
-              setSelectedCategory('all');
-              setStockFilter('all');
-            }}
-            className="px-4 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer shrink-0 shadow-2xs"
-            style={
-              selectedCategory === 'all' && stockFilter === 'all'
-                ? {
-                    backgroundColor: palette.accentColor,
-                    color: palette.accentTextColor,
-                    border: `1.5px solid ${palette.accentColor}`,
-                  }
-                : {
-                    backgroundColor: '#ffffff',
-                    color: '#3f3a30',
-                    border: `1.5px solid ${palette.pillBorder}`,
-                  }
-            }
-          >
-            Todos ({inventory.length})
-          </button>
-
-          {categories.map((cat) => {
-            const isSelected = selectedCategory === cat;
-            return (
               <button
-                key={cat}
-                onClick={() => setSelectedCategory(cat)}
-                className="px-4 py-1.5 rounded-full text-xs font-bold uppercase whitespace-nowrap transition-all cursor-pointer shrink-0 shadow-2xs"
+                onClick={() => {
+                  setSelectedCategory('all');
+                  setStockFilter('all');
+                }}
+                className="px-4 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer shrink-0 shadow-2xs"
                 style={
-                  isSelected
+                  selectedCategory === 'all' && stockFilter === 'all'
                     ? {
                         backgroundColor: palette.accentColor,
                         color: palette.accentTextColor,
@@ -853,15 +911,41 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                       }
                     : {
                         backgroundColor: '#ffffff',
-                        color: '#4b4539',
+                        color: '#3f3a30',
                         border: `1.5px solid ${palette.pillBorder}`,
                       }
                 }
               >
-                {cat}
+                Todos ({scopedInventory.length})
               </button>
-            );
-          })}
+
+              {categories.map((cat) => {
+                const isSelected = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    className="px-4 py-1.5 rounded-full text-xs font-bold uppercase whitespace-nowrap transition-all cursor-pointer shrink-0 shadow-2xs"
+                    style={
+                      isSelected
+                        ? {
+                            backgroundColor: palette.accentColor,
+                            color: palette.accentTextColor,
+                            border: `1.5px solid ${palette.accentColor}`,
+                          }
+                        : {
+                            backgroundColor: '#ffffff',
+                            color: '#4b4539',
+                            border: `1.5px solid ${palette.pillBorder}`,
+                          }
+                    }
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </>
+          )}
         </div>
 
         {/* Product Catalog Grid (2 columns on mobile, 3 on tablet, 4 on desktop) */}

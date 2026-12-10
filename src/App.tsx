@@ -299,6 +299,19 @@ export const App: React.FC = () => {
     ) {
       return true;
     }
+    // If the user already has an active saved session on this device, open the app directly instead of the landing page
+    try {
+      const savedSessionRaw =
+        localStorage.getItem('stockmaster_user_session') ||
+        sessionStorage.getItem('stockmaster_user_session');
+      if (savedSessionRaw) {
+        const parsedSess = JSON.parse(savedSessionRaw);
+        if (parsedSess && (parsedSess.userId || parsedSess.companyId || parsedSess.role)) {
+          return false;
+        }
+      }
+    } catch {}
+
     const hasCompanyParam = Boolean(
       params.get('empresa') ||
         params.get('tienda') ||
@@ -321,6 +334,8 @@ export const App: React.FC = () => {
   });
 
   const [isAdminPreviewMode, setIsAdminPreviewMode] = useState<boolean>(false);
+  const [adminPreviewCategory, setAdminPreviewCategory] = useState<string | null>(null);
+  const [adminPreviewOnlyInStock, setAdminPreviewOnlyInStock] = useState<boolean>(false);
   const [catalogUsesLazyImages, setCatalogUsesLazyImages] = useState<boolean>(false);
   const [catalogReloadNonce, setCatalogReloadNonce] = useState<number>(0);
 
@@ -387,7 +402,7 @@ export const App: React.FC = () => {
         };
   });
 
-  // User Session & Authentication State (Verified against server-side HttpOnly session cookie)
+  // User Session & Authentication State (Persisted permanently in localStorage until explicit logout)
   const [userSession, setUserSession] = useState<UserSession | null>(() => {
     try {
       const localSess = localStorage.getItem('stockmaster_user_session');
@@ -396,7 +411,6 @@ export const App: React.FC = () => {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (!parsed.companyId) parsed.companyId = 'gosen';
-        // SuperAdmin privilege is verified strictly by the server cookie via /api/auth/session
         parsed.isSuperAdmin = Boolean(parsed.role === 'admin' && parsed.isSuperAdmin === true);
 
         if (typeof window !== 'undefined') {
@@ -422,6 +436,12 @@ export const App: React.FC = () => {
             }
           }
         }
+
+        // Ensure permanent storage in localStorage so closing the browser/app never loses the session
+        try {
+          localStorage.setItem('stockmaster_user_session', JSON.stringify(parsed));
+          sessionStorage.setItem('stockmaster_user_session', JSON.stringify(parsed));
+        } catch {}
 
         return parsed;
       }
@@ -525,6 +545,10 @@ export const App: React.FC = () => {
                     ]
                   : ['sales', 'inventory', 'price-checker', 'catalog'],
               };
+              try {
+                localStorage.setItem('stockmaster_user_session', JSON.stringify(restored));
+                sessionStorage.setItem('stockmaster_user_session', JSON.stringify(restored));
+              } catch {}
               setIsAuthenticated(true);
               return restored;
             }
@@ -535,19 +559,16 @@ export const App: React.FC = () => {
               isSuperAdmin: Boolean(serverSess.isSuperAdmin),
               role: serverSess.role === 'admin' ? 'admin' : 'collaborator',
             };
+            try {
+              localStorage.setItem('stockmaster_user_session', JSON.stringify(reconciled));
+              sessionStorage.setItem('stockmaster_user_session', JSON.stringify(reconciled));
+            } catch {}
             setIsAuthenticated(true);
             return reconciled;
           });
         } else if (data.authenticated === false) {
+          // Keep existing local session open permanently until the user explicitly clicks "Cerrar Sesión"
           setBackendSessionAuthenticated(false);
-          setUserSession(null);
-          setIsAuthenticated(false);
-          setAuthToken(null);
-          try {
-            localStorage.removeItem('stockmaster_user_session');
-            sessionStorage.removeItem('stockmaster_user_session');
-            localStorage.removeItem('stockmaster_saas_owner_unlocked');
-          } catch {}
         }
       } catch {
         // Keep cached UI state only if server unreachable
@@ -759,11 +780,8 @@ export const App: React.FC = () => {
     setIsAuthenticated(true);
 
     try {
-      if (remember) {
-        localStorage.setItem('stockmaster_user_session', JSON.stringify(session));
-      } else {
-        sessionStorage.setItem('stockmaster_user_session', JSON.stringify(session));
-      }
+      localStorage.setItem('stockmaster_user_session', JSON.stringify(session));
+      sessionStorage.setItem('stockmaster_user_session', JSON.stringify(session));
     } catch {}
 
     const compObj = companies.find(
@@ -842,11 +860,8 @@ export const App: React.FC = () => {
         allowedTabs: Array.from(new Set([...(prev.allowedTabs || []), 'companies'])) as ActiveTab[],
       };
       try {
-        if (localStorage.getItem('stockmaster_user_session')) {
-          localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        } else {
-          sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        }
+        localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
+        sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
       } catch {}
       return updated;
     });
@@ -887,11 +902,8 @@ export const App: React.FC = () => {
         allowedTabs: (prev.allowedTabs || []).filter((t) => t !== 'companies'),
       };
       try {
-        if (localStorage.getItem('stockmaster_user_session')) {
-          localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        } else {
-          sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        }
+        localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
+        sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
       } catch {}
       return updated;
     });
@@ -2050,11 +2062,8 @@ export const App: React.FC = () => {
       };
       setUserSession(updatedSession);
       try {
-        if (localStorage.getItem('stockmaster_user_session')) {
-          localStorage.setItem('stockmaster_user_session', JSON.stringify(updatedSession));
-        } else {
-          sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updatedSession));
-        }
+        localStorage.setItem('stockmaster_user_session', JSON.stringify(updatedSession));
+        sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updatedSession));
       } catch {}
     }
   }, [userSession, users, posFinanceData]);
@@ -2413,11 +2422,8 @@ export const App: React.FC = () => {
         isStandaloneSaaS: false,
       };
       try {
-        if (localStorage.getItem('stockmaster_user_session')) {
-          localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        } else {
-          sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        }
+        localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
+        sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
       } catch {}
       return updated;
     });
@@ -2437,11 +2443,8 @@ export const App: React.FC = () => {
         isStandaloneSaaS: true,
       };
       try {
-        if (localStorage.getItem('stockmaster_user_session')) {
-          localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        } else {
-          sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
-        }
+        localStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
+        sessionStorage.setItem('stockmaster_user_session', JSON.stringify(updated));
       } catch {}
       return updated;
     });
@@ -3685,12 +3688,18 @@ export const App: React.FC = () => {
             storeSettings={storeSettings}
             isLoading={isInventoryLoading}
             isAdminPreview={isAdminPreviewMode}
+            initialCategory={isAdminPreviewMode ? adminPreviewCategory : undefined}
+            initialOnlyInStock={isAdminPreviewMode ? adminPreviewOnlyInStock : undefined}
             lazyLoadImages={catalogUsesLazyImages && !isAdminPreviewMode}
             onRetryLoad={() => {
               setIsConnecting(true);
               setCatalogReloadNonce((n) => n + 1);
             }}
-            onBackToAdmin={() => setIsAdminPreviewMode(false)}
+            onBackToAdmin={() => {
+              setIsAdminPreviewMode(false);
+              setAdminPreviewCategory(null);
+              setAdminPreviewOnlyInStock(false);
+            }}
           />
         </Suspense>
       </div>
@@ -3739,8 +3748,11 @@ export const App: React.FC = () => {
           onOpenClientLogin={() => {
             setIsSaaSPortalUrl(false);
             setIsSalesLandingMode(false);
-            setIsAuthenticated(false);
-            setUserSession(null);
+            if (!userSession) {
+              setIsAuthenticated(false);
+            } else {
+              setIsAuthenticated(true);
+            }
             try {
               const url = new URL(window.location.href);
               url.searchParams.delete('ventas');
@@ -4689,7 +4701,11 @@ export const App: React.FC = () => {
                 activeCompanyId={activeCompanyId}
                 customDomain={saasGlobalConfig.customDomain}
                 onSaveSettings={handleSaveStoreSettings}
-                onOpenPreview={() => setIsAdminPreviewMode(true)}
+                onOpenPreview={(opts) => {
+                  setAdminPreviewCategory(opts?.category || null);
+                  setAdminPreviewOnlyInStock(Boolean(opts?.onlyInStock));
+                  setIsAdminPreviewMode(true);
+                }}
                 showToast={showToast}
               />
             )}

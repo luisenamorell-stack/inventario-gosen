@@ -159,22 +159,31 @@ function getClientIp(req: express.Request): string {
   return xff || String(req.ip || req.socket?.remoteAddress || 'unknown');
 }
 
-const SESSION_SECRET: string = (() => {
-  const envSecret = (process.env.SESSION_SECRET || '').trim();
-  if (envSecret.length >= 16) return envSecret;
+const DETERMINISTIC_SESSION_SECRET: string = crypto
+  .createHash('sha256')
+  .update('miapphn-persistent-session-secret-tiendagosenhn-f5a2868e')
+  .digest('hex');
+
+const LEGACY_DISK_SESSION_SECRET: string = (() => {
   try {
     ensureDataDirSync();
     if (fs.existsSync(SESSION_SECRET_FILE)) {
       const saved = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
       if (saved.length >= 32) return saved;
     }
-    const generated = crypto.randomBytes(32).toString('hex');
-    fs.writeFileSync(SESSION_SECRET_FILE, generated, { encoding: 'utf-8', mode: 0o600 });
-    return generated;
-  } catch {
-    return crypto.randomBytes(32).toString('hex');
-  }
+  } catch {}
+  return '';
 })();
+
+const SESSION_SECRET: string = (() => {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
+  return DETERMINISTIC_SESSION_SECRET;
+})();
+
+// 365-day persistent session lifetime (sliding expiration on every session check)
+const PERSISTENT_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const PERSISTENT_SESSION_MAX_AGE_SEC = 365 * 24 * 60 * 60;
 
 function isHashedPassword(value: unknown): boolean {
   if (typeof value !== 'string') return false;
@@ -328,12 +337,25 @@ function verifySessionToken(token: string | undefined): SessionPayload | null {
   const [body, sig] = parts;
   if (!body || !sig) return null;
   try {
-    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+    const candidateSecrets = [SESSION_SECRET];
+    if (LEGACY_DISK_SESSION_SECRET && LEGACY_DISK_SESSION_SECRET !== SESSION_SECRET) {
+      candidateSecrets.push(LEGACY_DISK_SESSION_SECRET);
+    }
     const a = Buffer.from(sig, 'utf-8');
-    const b = Buffer.from(expectedSig, 'utf-8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    let signatureValid = false;
+    for (const secret of candidateSecrets) {
+      const expectedSig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+      const b = Buffer.from(expectedSig, 'utf-8');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        signatureValid = true;
+        break;
+      }
+    }
+    if (!signatureValid) return null;
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf-8')) as SessionPayload;
-    if (!parsed || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+    if (!parsed || typeof parsed.exp !== 'number') return null;
+    // Allow sliding renewal for valid signed tokens within the 365-day persistent window
+    if (Date.now() > parsed.exp + PERSISTENT_SESSION_TTL_MS) return null;
     if (!parsed.uid || !parsed.cid || (parsed.role !== 'admin' && parsed.role !== 'collaborator')) return null;
     return parsed;
   } catch {
@@ -368,11 +390,15 @@ function setSessionCookie(
   res: express.Response,
   req: express.Request,
   payload: SessionPayload,
-  remember = true
+  _remember = true
 ): string {
-  const token = signSessionToken(payload);
+  const refreshedPayload: SessionPayload = {
+    ...payload,
+    exp: Date.now() + PERSISTENT_SESSION_TTL_MS,
+  };
+  const token = signSessionToken(refreshedPayload);
   const https = isRequestHttps(req);
-  const maxAgeSec = remember ? 7 * 24 * 60 * 60 : 12 * 60 * 60;
+  const maxAgeSec = PERSISTENT_SESSION_MAX_AGE_SEC;
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -2476,10 +2502,12 @@ app.get('/api/auth/session', (req, res) => {
   if (!session) {
     return res.json({ ok: true, authenticated: false, session: null });
   }
+  // Sliding 365-day renewal so active devices never expire
+  const refreshedToken = setSessionCookie(res, req, session, true);
   return res.json({
     ok: true,
     authenticated: true,
-    authToken: signSessionToken(session),
+    authToken: refreshedToken,
     session: {
       userId: session.uid,
       companyId: session.cid,
@@ -2553,9 +2581,9 @@ app.post('/api/auth/login', async (req, res) => {
         role: 'admin',
         uname: 'saas_admin',
         displayName: 'Administrador SaaS',
-        exp: Date.now() + (remember ? 7 : 1) * 24 * 60 * 60 * 1000,
+        exp: Date.now() + PERSISTENT_SESSION_TTL_MS,
       };
-      const authToken = setSessionCookie(res, req, saasPayload, Boolean(remember));
+      const authToken = setSessionCookie(res, req, saasPayload, true);
       recordSecurityEvent({
         type: 'login_success',
         severity: 'low',
@@ -2736,9 +2764,9 @@ app.post('/api/auth/login', async (req, res) => {
           role: 'collaborator',
           uname: cleanUser,
           displayName: displayCollab,
-          exp: Date.now() + (remember ? 7 : 1) * 24 * 60 * 60 * 1000,
+          exp: Date.now() + PERSISTENT_SESSION_TTL_MS,
         };
-        const authToken = setSessionCookie(res, req, sessPayload, Boolean(remember));
+        const authToken = setSessionCookie(res, req, sessPayload, true);
         return res.json({
           ok: true,
           authToken,
@@ -2796,9 +2824,9 @@ app.post('/api/auth/login', async (req, res) => {
         role: effectiveRole,
         uname: u.username,
         displayName: u.name || u.username,
-        exp: Date.now() + (remember ? 7 : 1) * 24 * 60 * 60 * 1000,
+        exp: Date.now() + PERSISTENT_SESSION_TTL_MS,
       };
-      const authToken = setSessionCookie(res, req, sessPayload, Boolean(remember));
+      const authToken = setSessionCookie(res, req, sessPayload, true);
       recordSecurityEvent({
         type: 'login_success',
         severity: 'low',
@@ -2898,9 +2926,9 @@ app.post('/api/auth/login', async (req, res) => {
         role: 'admin',
         uname: 'admin',
         displayName: adminDisplayName,
-        exp: Date.now() + (remember ? 7 : 1) * 24 * 60 * 60 * 1000,
+        exp: Date.now() + PERSISTENT_SESSION_TTL_MS,
       };
-      const authToken = setSessionCookie(res, req, sessPayload, Boolean(remember));
+      const authToken = setSessionCookie(res, req, sessPayload, true);
       recordSecurityEvent({
         type: 'login_success',
         severity: 'low',

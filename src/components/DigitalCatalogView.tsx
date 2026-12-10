@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import QRCode from 'qrcode';
 import {
   StoreSettings,
@@ -27,6 +27,9 @@ import {
   Truck,
   Landmark,
   BookOpen,
+  Tag,
+  Search,
+  X,
 } from 'lucide-react';
 import { WhatsAppIcon } from './SalesView';
 import { CatalogPdfBuilderModal } from './CatalogPdfBuilderModal';
@@ -46,7 +49,7 @@ interface DigitalCatalogViewProps {
   activeCompanyId?: string;
   customDomain?: string;
   onSaveSettings: (settings: StoreSettings) => Promise<void>;
-  onOpenPreview: () => void;
+  onOpenPreview: (options?: { category?: string; onlyInStock?: boolean }) => void;
   showToast?: (message: string, type: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
@@ -64,6 +67,9 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
   const [copied, setCopied] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showCatalogPdfModal, setShowCatalogPdfModal] = useState(false);
+  const [selectedShareCategory, setSelectedShareCategory] = useState<string>('all');
+  const [onlyInStockLink, setOnlyInStockLink] = useState<boolean>(false);
+  const [categoryFilterSearch, setCategoryFilterSearch] = useState<string>('');
 
   // Editable Catalog Settings
   const [whatsappPhone, setWhatsappPhone] = useState(
@@ -105,12 +111,81 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Generate public catalog link based on official domain (https://miapphn.online) & normalized company tenant slug
+  // Unique product categories with total & in-stock counts for single-category sharing
+  const categoryStats = useMemo(() => {
+    const map = new Map<string, { name: string; total: number; inStock: number }>();
+    for (const p of inventory) {
+      const cat = String(p.category || '').trim();
+      if (!cat) continue;
+      const key = cat.toLowerCase();
+      const existing = map.get(key);
+      const hasStock = (Number(p.stock) || 0) > 0 ? 1 : 0;
+      if (existing) {
+        existing.total += 1;
+        existing.inStock += hasStock;
+      } else {
+        map.set(key, { name: cat, total: 1, inStock: hasStock });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
+    );
+  }, [inventory]);
+
+  const filteredCategoryChips = useMemo(() => {
+    const q = categoryFilterSearch
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (!q) return categoryStats;
+    return categoryStats.filter((c) =>
+      c.name
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .includes(q)
+    );
+  }, [categoryStats, categoryFilterSearch]);
+
+  const selectedCategoryInfo = useMemo(() => {
+    if (selectedShareCategory === 'all') return null;
+    return (
+      categoryStats.find(
+        (c) => c.name.toLowerCase() === selectedShareCategory.toLowerCase()
+      ) || null
+    );
+  }, [categoryStats, selectedShareCategory]);
+
+  // Reset selected category if store switched and category no longer exists
+  useEffect(() => {
+    if (
+      selectedShareCategory !== 'all' &&
+      categoryStats.length > 0 &&
+      !categoryStats.some((c) => c.name.toLowerCase() === selectedShareCategory.toLowerCase())
+    ) {
+      setSelectedShareCategory('all');
+    }
+  }, [categoryStats, selectedShareCategory]);
+
+  // Generate public catalog link based on official domain (https://miapphn.online), tenant slug & optional category
   const baseUrl = getOfficialAppBaseUrl(customDomain);
   const activeCompanySlug = normalizeCompanySlug(
     activeCompanyId || storeSettings.companyId || 'gosen'
   );
-  const shareableUrl = `${baseUrl}/?empresa=${encodeURIComponent(activeCompanySlug)}&catalogo=1`;
+  const isCategoryScoped = selectedShareCategory !== 'all' && Boolean(selectedShareCategory.trim());
+  const shareableUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set('empresa', activeCompanySlug);
+    params.set('catalogo', '1');
+    if (isCategoryScoped) {
+      params.set('categoria', selectedShareCategory.trim());
+    }
+    if (onlyInStockLink) {
+      params.set('disponible', '1');
+    }
+    return `${baseUrl}/?${params.toString()}`;
+  }, [baseUrl, activeCompanySlug, isCategoryScoped, selectedShareCategory, onlyInStockLink]);
 
   const isGosen = activeCompanySlug === 'gosen';
   const showDvolada = storeSettings.enableDeliveryDvolada ?? isGosen;
@@ -166,24 +241,43 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
     if (copiedOk) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
-      if (showToast) showToast('¡Enlace del catálogo copiado al portapapeles!', 'success');
+      if (showToast) {
+        showToast(
+          isCategoryScoped
+            ? `¡Enlace de "${selectedShareCategory}" copiado al portapapeles!`
+            : '¡Enlace del catálogo copiado al portapapeles!',
+          'success'
+        );
+      }
     } else {
       if (showToast) showToast('No se pudo copiar el enlace automáticamente.', 'error');
     }
   };
 
-  // Share via WhatsApp broadcast/contact
+  // Share via WhatsApp broadcast/contact (tailored automatically when a single category is selected)
   const handleShareWhatsAppLink = () => {
     const sName = storeSettings.storeName || (isGosen ? 'Tienda Gosén' : 'Mi Tienda');
-    const text = `🛍️ *CATÁLOGO DIGITAL DE ${sName.toUpperCase()}*\n\n` +
-      `¡Hola! Te invitamos a conocer nuestro catálogo de productos disponibles en línea. ` +
-      `Puedes elegir lo que te guste y hacernos tu pedido directamente por WhatsApp aquí:\n\n` +
-      `👉 ${shareableUrl}\n\n` +
-      `¡Esperamos tu mensaje! ✨`;
+    const text = isCategoryScoped
+      ? `🛍️ *CATÁLOGO DE ${selectedShareCategory.toUpperCase()} — ${sName.toUpperCase()}*\n\n` +
+        `¡Hola! Aquí tienes nuestra selección disponible de *${selectedShareCategory}* para que elijas el modelo que más te guste y nos hagas tu pedido directo por WhatsApp:\n\n` +
+        `👉 ${shareableUrl}\n\n` +
+        `¡Esperamos tu mensaje! ✨`
+      : `🛍️ *CATÁLOGO DIGITAL DE ${sName.toUpperCase()}*\n\n` +
+        `¡Hola! Te invitamos a conocer nuestro catálogo de productos disponibles en línea. ` +
+        `Puedes elegir lo que te guste y hacernos tu pedido directamente por WhatsApp aquí:\n\n` +
+        `👉 ${shareableUrl}\n\n` +
+        `¡Esperamos tu mensaje! ✨`;
 
     const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
-    if (showToast) showToast('Abriendo WhatsApp para compartir el enlace del catálogo...', 'info');
+    if (showToast) {
+      showToast(
+        isCategoryScoped
+          ? `Abriendo WhatsApp para compartir "${selectedShareCategory}"...`
+          : 'Abriendo WhatsApp para compartir el enlace del catálogo...',
+        'info'
+      );
+    }
   };
 
   // Download QR Code PNG image
@@ -192,7 +286,15 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
     try {
       const imageUri = canvasRef.current.toDataURL('image/png');
       const link = document.createElement('a');
-      link.download = `codigo-qr-catalogo-${(storeSettings.storeName || 'tienda').toLowerCase().replace(/\s+/g, '-')}.png`;
+      const storeSlug = (storeSettings.storeName || 'tienda').toLowerCase().replace(/\s+/g, '-');
+      const catSlug = isCategoryScoped
+        ? `-${selectedShareCategory
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, '-')}`
+        : '';
+      link.download = `codigo-qr-catalogo-${storeSlug}${catSlug}.png`;
       link.href = imageUri;
       document.body.appendChild(link);
       link.click();
@@ -260,7 +362,13 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={onOpenPreview}
+              onClick={() =>
+                onOpenPreview(
+                  isCategoryScoped
+                    ? { category: selectedShareCategory, onlyInStock: onlyInStockLink }
+                    : { onlyInStock: onlyInStockLink }
+                )
+              }
               className="bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-3 rounded-2xl font-extrabold text-xs sm:text-sm shadow-lg transition-all flex items-center justify-center gap-2 border border-emerald-400/40 cursor-pointer hover:scale-105 active:scale-95 whitespace-nowrap shrink-0"
             >
               <Eye className="w-4 h-4 shrink-0" />
@@ -293,20 +401,137 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
       <div className={`grid grid-cols-1 ${isAdminUser ? 'lg:grid-cols-3' : 'lg:grid-cols-2 max-w-5xl mx-auto'} gap-6`}>
         {/* Left Column: Shareable Link (& Admin Config when isAdminUser) */}
         <div className={`${isAdminUser ? 'lg:col-span-2' : ''} space-y-6`}>
-          {/* Card 1: Enlace Público Generado */}
+          {/* Card 1: Enlace Público Generado (Completo o Por Categoría Específica) */}
           <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+                <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold shrink-0">
                   <Share2 className="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 className="font-bold text-slate-900 text-base">Enlace Directo del Catálogo</h2>
+                  <h2 className="font-bold text-slate-900 text-base">
+                    Enlace Directo del Catálogo
+                  </h2>
                   <p className="text-xs text-slate-500">
-                    Copia este enlace para publicarlo en tus redes sociales o enviarlo a tus clientes.
+                    Envía todo el catálogo o selecciona <strong>una sola categoría</strong> (ej. Lavadoras) para generar un enlace exclusivo.
                   </p>
                 </div>
               </div>
+              {isCategoryScoped && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedShareCategory('all');
+                    setCategoryFilterSearch('');
+                  }}
+                  className="self-start sm:self-auto px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Ver Todo</span>
+                </button>
+              )}
+            </div>
+
+            {/* Category Selector for Scoped Links */}
+            <div className="bg-slate-50/90 border border-slate-200 rounded-xl p-3.5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>¿Qué categoría deseas enviar al cliente?</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={onlyInStockLink}
+                    onChange={(e) => setOnlyInStockLink(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                  />
+                  <span>Solo artículos con stock disponible</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={selectedShareCategory}
+                  onChange={(e) => setSelectedShareCategory(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                >
+                  <option value="all">
+                    📦 Catálogo Completo ({inventory.length} artículos · {availableCount} disp.)
+                  </option>
+                  {categoryStats.map((cat) => (
+                    <option key={cat.name} value={cat.name}>
+                      🏷️ Solo {cat.name} ({cat.total} artículos · {cat.inStock} disp.)
+                    </option>
+                  ))}
+                </select>
+
+                {categoryStats.length > 6 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={categoryFilterSearch}
+                      onChange={(e) => setCategoryFilterSearch(e.target.value)}
+                      placeholder="Buscar categoría (ej. Lavadoras)..."
+                      className="w-full pl-8 pr-7 py-2 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    {categoryFilterSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setCategoryFilterSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick tap category chips */}
+              {categoryStats.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedShareCategory('all')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer shrink-0 border ${
+                      selectedShareCategory === 'all'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+                    }`}
+                  >
+                    Todos ({inventory.length})
+                  </button>
+                  {filteredCategoryChips.map((cat) => {
+                    const isSelected =
+                      selectedShareCategory.toLowerCase() === cat.name.toLowerCase();
+                    return (
+                      <button
+                        key={cat.name}
+                        type="button"
+                        onClick={() => setSelectedShareCategory(cat.name)}
+                        className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer shrink-0 border ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+                        }`}
+                      >
+                        {cat.name} ({onlyInStockLink ? cat.inStock : cat.total})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Active scoped link summary banner */}
+              {isCategoryScoped && selectedCategoryInfo && (
+                <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg px-3 py-2 text-[11px] font-semibold">
+                  <span>
+                    ✓ Enlace exclusivo activo: el cliente verá <strong>únicamente "{selectedCategoryInfo.name}"</strong> ({onlyInStockLink ? `${selectedCategoryInfo.inStock} disponibles` : `${selectedCategoryInfo.total} artículos`}).
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* URL Display & Quick Actions */}
@@ -351,15 +576,31 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
                   className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm"
                 >
                   <WhatsAppIcon className="w-4 h-4 fill-white" />
-                  <span>Compartir Catálogo por WhatsApp</span>
+                  <span>
+                    {isCategoryScoped
+                      ? `Enviar "${selectedShareCategory}" por WhatsApp`
+                      : 'Compartir Catálogo por WhatsApp'}
+                  </span>
                 </button>
 
                 <button
-                  onClick={onOpenPreview}
+                  onClick={() =>
+                    onOpenPreview(
+                      isCategoryScoped
+                        ? { category: selectedShareCategory, onlyInStock: onlyInStockLink }
+                        : { onlyInStock: onlyInStockLink }
+                    )
+                  }
                   className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all"
                 >
                   <Eye className="w-4 h-4 text-emerald-600" />
-                  <span>{isAdminUser ? 'Probar Vista del Cliente' : 'Ver Catálogo Digital'}</span>
+                  <span>
+                    {isCategoryScoped
+                      ? `Probar Vista de "${selectedShareCategory}"`
+                      : isAdminUser
+                      ? 'Probar Vista del Cliente'
+                      : 'Ver Catálogo Digital'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -639,7 +880,14 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
             </div>
 
             <p className="text-xs text-slate-500">
-              Imprime este código QR para colocarlo en tu mostrador, mesa o publicaciones impresas. Tus clientes solo escanean y acceden al catálogo.
+              {isCategoryScoped ? (
+                <>
+                  Este código QR dirige directamente a la categoría{' '}
+                  <strong className="text-emerald-700">{selectedShareCategory}</strong>.
+                </>
+              ) : (
+                'Imprime este código QR para colocarlo en tu mostrador, mesa o publicaciones impresas. Tus clientes solo escanean y acceden al catálogo.'
+              )}
             </p>
 
             {/* QR Canvas Container */}
@@ -653,7 +901,11 @@ export const DigitalCatalogView: React.FC<DigitalCatalogViewProps> = ({
               className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm"
             >
               <Download className="w-4 h-4 text-emerald-400" />
-              <span>Descargar Código QR (PNG)</span>
+              <span>
+                {isCategoryScoped
+                  ? `Descargar QR de ${selectedShareCategory} (PNG)`
+                  : 'Descargar Código QR (PNG)'}
+              </span>
             </button>
           </div>
 
