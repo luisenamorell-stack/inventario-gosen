@@ -1282,6 +1282,17 @@ export function buildSaleDocumentHtml(
         <div style="display:flex;justify-content:space-between;"><span>Subtotal:</span><span>${formatCurrencyL(sale.subtotal)}</span></div>
         ${sale.discount > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Descuento:</span><span>-${formatCurrencyL(sale.discount)}</span></div>` : ''}
         ${sale.tax > 0 ? `<div style="display:flex;justify-content:space-between;"><span>15% ISV:</span><span>${formatCurrencyL(sale.tax)}</span></div>` : ''}
+        ${
+          (Number(sale.shippingFee) || 0) > 0
+            ? `<div style="display:flex;justify-content:space-between;font-weight:700;"><span>Envío / Flete${
+                sale.paymentMethod === 'credit'
+                  ? sale.shippingApplyTo === 'cash'
+                    ? ' (Contado)'
+                    : ' (Crédito)'
+                  : ''
+              }:</span><span>${formatCurrencyL(Number(sale.shippingFee) || 0)}</span></div>`
+            : ''
+        }
         <div style="display:flex;justify-content:space-between;font-size:${format === '58mm' ? '13px' : '14px'};font-weight:900;border-top:1px dashed #000;padding-top:4px;margin-top:4px;">
           <span>TOTAL NETO:</span>
           <span>${formatCurrencyL(sale.total)}</span>
@@ -1521,6 +1532,19 @@ export function buildSaleDocumentHtml(
           <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Subtotal Gravado / Exento:</span><strong>${formatCurrencyL(sale.subtotal)}</strong></div>
           <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Descuento General:</span><span style="color:${sale.discount > 0 ? '#e11d48' : '#475569'};">-${formatCurrencyL(sale.discount || 0)}</span></div>
           <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Impuesto (15% ISV):</span><strong>${formatCurrencyL(sale.tax || 0)}</strong></div>
+          ${
+            (Number(sale.shippingFee) || 0) > 0
+              ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#0369a1;"><span>Envío / Flete${
+                  sale.paymentMethod === 'credit'
+                    ? sale.shippingApplyTo === 'cash'
+                      ? ' (Contado)'
+                      : ' (Crédito)'
+                    : ''
+                }${sale.shippingNotes ? ` · ${sale.shippingNotes}` : ''}:</span><strong>${formatCurrencyL(
+                  Number(sale.shippingFee) || 0
+                )}</strong></div>`
+              : ''
+          }
           <div style="display:flex;justify-content:space-between;border-top:2px solid #0f172a;padding-top:6px;margin-top:4px;font-size:15px;font-weight:900;color:${accentHex};">
             <span>TOTAL NETO:</span>
             <span>${formatCurrencyL(sale.total)}</span>
@@ -1758,6 +1782,19 @@ export async function downloadSalePdf(
     if (sale.tax > 0) {
       doc.text('15% ISV:', marginX, y);
       doc.text(formatCurrencyL(sale.tax), pageWidth - marginX, y, { align: 'right' });
+      y += 3.4;
+    }
+    if ((Number(sale.shippingFee) || 0) > 0) {
+      const shipLbl =
+        sale.paymentMethod === 'credit'
+          ? sale.shippingApplyTo === 'cash'
+            ? 'Envio/Flete (Contado):'
+            : 'Envio/Flete (Credito):'
+          : 'Envio / Flete:';
+      doc.text(shipLbl, marginX, y);
+      doc.text(formatCurrencyL(Number(sale.shippingFee) || 0), pageWidth - marginX, y, {
+        align: 'right',
+      });
       y += 3.4;
     }
 
@@ -2062,9 +2099,11 @@ export async function downloadSalePdf(
   // Right Column: Financial Breakdown Box
   const finBoxW = 74;
   const finBoxX = pageWidth - 14 - finBoxW;
+  const hasShippingFee = (Number(sale.shippingFee) || 0) > 0;
+  const finBoxH = hasShippingFee ? 41 : 36;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(finBoxX, summaryY, finBoxW, 36, 2, 2, 'FD');
+  doc.roundedRect(finBoxX, summaryY, finBoxW, finBoxH, 2, 2, 'FD');
 
   let fy = summaryY + 5.5;
   const labelX = finBoxX + 4;
@@ -2100,7 +2139,22 @@ export async function downloadSalePdf(
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(formatCurrencyL(sale.tax || 0), valX, fy, { align: 'right' });
-  fy += 3.5;
+  fy += hasShippingFee ? 4.8 : 3.5;
+
+  if (hasShippingFee) {
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(3, 105, 161);
+    const pdfShipLbl =
+      sale.paymentMethod === 'credit'
+        ? sale.shippingApplyTo === 'cash'
+          ? 'Envío / Flete (Contado):'
+          : 'Envío / Flete (Crédito):'
+        : 'Envío / Flete:';
+    doc.text(pdfShipLbl, labelX, fy);
+    doc.setFont('helvetica', 'bold');
+    doc.text(formatCurrencyL(Number(sale.shippingFee) || 0), valX, fy, { align: 'right' });
+    fy += 3.5;
+  }
 
   // Total Bar inside Financial Box
   doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
@@ -2113,7 +2167,7 @@ export async function downloadSalePdf(
   doc.setTextColor(255, 255, 255);
   doc.text(formatCurrencyL(sale.total), valX - 1, fy + 6.5, { align: 'right' });
 
-  let afterSummaryY = summaryY + 42;
+  let afterSummaryY = summaryY + (hasShippingFee ? 47 : 42);
 
   // Dedicated Warranty Certificate Box in Letter / Half-Letter PDF when enabled
   if (sale.warrantyInfo?.enabled && afterSummaryY + 24 < pageHeight - 20) {
@@ -6676,6 +6730,8 @@ export interface CreditQuoteSharePayload {
   frequency: 'weekly' | 'biweekly' | 'monthly';
   installments: number;
   installmentAmount: number;
+  shippingCharge?: number;
+  shippingApplyTo?: 'credit' | 'cash';
 }
 
 function getQuoteFrequencyLabels(frequency: 'weekly' | 'biweekly' | 'monthly'): {
@@ -6876,9 +6932,17 @@ export function buildCreditQuoteWhatsAppText(payload: CreditQuoteSharePayload): 
     lines.push(`🎨 *Color:* ${colorList}`);
   }
 
+  const quoteShipping = Number(payload.shippingCharge) || 0;
   lines.push(
     '',
     `💳 *Precio al Crédito Total:* ${formatCurrencyL(payload.creditTotal)}`,
+    ...(quoteShipping > 0
+      ? [
+          `🚚 *Envío / Flete:* ${formatCurrencyL(quoteShipping)} (${
+            payload.shippingApplyTo === 'cash' ? 'Pago al contado' : 'Incluido en el crédito'
+          })`,
+        ]
+      : []),
     `💵 *Prima / Enganche:* ${formatCurrencyL(payload.downPayment)}`,
     `📊 *Saldo a Financiar:* ${formatCurrencyL(payload.financedBalance)}`,
     `🗓️ *Plan Listo:* ${payload.installments} cuotas ${freq.plural} de *${formatCurrencyL(payload.installmentAmount)}*`,
@@ -7228,10 +7292,19 @@ export async function generateCreditQuoteImageBlob(
   ctx.lineWidth = 2;
   ctx.stroke();
 
+  const quoteShip = Number(payload.shippingCharge) || 0;
   ctx.textAlign = 'center';
   ctx.fillStyle = '#475569';
   ctx.font = '700 18px system-ui, -apple-system, sans-serif';
-  ctx.fillText('RESUMEN DE TU PLAN LISTO', width / 2, summaryY + 30);
+  ctx.fillText(
+    quoteShip > 0
+      ? `RESUMEN PLAN LISTO • ENVÍO ${formatCurrencyL(quoteShip)} (${
+          payload.shippingApplyTo === 'cash' ? 'AL CONTADO' : 'EN CRÉDITO'
+        })`
+      : 'RESUMEN DE TU PLAN LISTO',
+    width / 2,
+    summaryY + 30
+  );
 
   ctx.fillStyle = '#0F172A';
   ctx.font = '900 22px system-ui, -apple-system, sans-serif';
@@ -7448,23 +7521,44 @@ export async function downloadCreditQuotePdf(payload: CreditQuoteSharePayload): 
   y += 30;
 
   // Breakdown Table (Customer-facing ONLY: never cost or profit)
+  const pdfQuoteShipping = Number(payload.shippingCharge) || 0;
+  const hasQuoteShipping = pdfQuoteShipping > 0;
+  const quoteTableRows: [string, string][] = [
+    ['Artículo Cotizado', `${payload.product.name} (${payload.product.code})`],
+    ['Precio Total al Crédito', formatCurrencyL(payload.creditTotal)],
+    ...(hasQuoteShipping
+      ? ([
+          [
+            'Envío / Flete',
+            `${formatCurrencyL(pdfQuoteShipping)} (${
+              payload.shippingApplyTo === 'cash' ? 'Pago al contado' : 'Incluido en el crédito'
+            })`,
+          ],
+        ] as [string, string][])
+      : []),
+    ['Prima / Enganche Inicial', formatCurrencyL(payload.downPayment)],
+    ['Saldo a Financiar', formatCurrencyL(payload.financedBalance)],
+    ['Frecuencia de Pago', freq.plural],
+    ['Cantidad de Cuotas', `${payload.installments} cuotas`],
+    [`Valor de Cada Cuota (${freq.singular})`, formatCurrencyL(payload.installmentAmount)],
+    [
+      'Resumen Plan Listo',
+      `Total ${formatCurrencyL(payload.creditTotal)}${
+        hasQuoteShipping
+          ? ` • Envío ${formatCurrencyL(pdfQuoteShipping)} (${
+              payload.shippingApplyTo === 'cash' ? 'al contado' : 'en crédito'
+            })`
+          : ''
+      } • Prima ${formatCurrencyL(payload.downPayment)} • ${payload.installments} cuotas ${freq.plural.toLowerCase()} de ${formatCurrencyL(payload.installmentAmount)}`,
+    ],
+  ];
+  const quotaHighlightRowIdx = hasQuoteShipping ? 7 : 6;
+
   autoTable(doc, {
     startY: y,
     margin: { left: 14, right: 14 },
     head: [['DETALLE DEL PLAN DE CRÉDITO', 'VALOR ESTIPULADO']],
-    body: [
-      ['Artículo Cotizado', `${payload.product.name} (${payload.product.code})`],
-      ['Precio Total al Crédito', formatCurrencyL(payload.creditTotal)],
-      ['Prima / Enganche Inicial', formatCurrencyL(payload.downPayment)],
-      ['Saldo a Financiar', formatCurrencyL(payload.financedBalance)],
-      ['Frecuencia de Pago', freq.plural],
-      ['Cantidad de Cuotas', `${payload.installments} cuotas`],
-      [`Valor de Cada Cuota (${freq.singular})`, formatCurrencyL(payload.installmentAmount)],
-      [
-        'Resumen Plan Listo',
-        `Total ${formatCurrencyL(payload.creditTotal)} • Prima ${formatCurrencyL(payload.downPayment)} • ${payload.installments} cuotas ${freq.plural.toLowerCase()} de ${formatCurrencyL(payload.installmentAmount)}`,
-      ],
-    ],
+    body: quoteTableRows,
     theme: 'grid',
     styles: {
       fontSize: 9.5,
@@ -7484,7 +7578,7 @@ export async function downloadCreditQuotePdf(payload: CreditQuoteSharePayload): 
       1: { halign: 'right', fontStyle: 'bold' },
     },
     didParseCell: (data) => {
-      if (data.section === 'body' && data.row.index === 6) {
+      if (data.section === 'body' && data.row.index === quotaHighlightRowIdx) {
         data.cell.styles.fillColor = [254, 243, 199];
         data.cell.styles.textColor = [120, 53, 15];
         data.cell.styles.fontSize = 10.5;

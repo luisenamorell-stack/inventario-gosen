@@ -44,6 +44,7 @@ import {
   MessageCircle,
   Loader2,
   Eye,
+  Truck,
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeScannerState } from 'html5-qrcode';
 
@@ -119,6 +120,10 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
   const [creditInstallments, setCreditInstallments] = useState<number>(12);
   const [creditDownPct, setCreditDownPct] = useState<number | null>(20);
   const [creditDownPaymentInput, setCreditDownPaymentInput] = useState<string>('0');
+  const [includeShipping, setIncludeShipping] = useState<boolean>(false);
+  const [shippingCostInput, setShippingCostInput] = useState<string>('');
+  const [shippingMarginInput, setShippingMarginInput] = useState<string>('');
+  const [shippingApplyTo, setShippingApplyTo] = useState<'credit' | 'cash'>('credit');
   const [isExportingQuote, setIsExportingQuote] = useState<'image' | 'pdf' | 'whatsapp' | null>(
     null
   );
@@ -170,6 +175,10 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
     setCreditDownPaymentInput(String(defaultDown));
     setCreditFrequency('biweekly');
     setCreditInstallments(12);
+    setIncludeShipping(false);
+    setShippingCostInput('');
+    setShippingMarginInput('');
+    setShippingApplyTo('credit');
   }, [selectedCreditSeedKey]);
 
   // Active warehouses for this store (only shown when the company uses the Bodegas module)
@@ -902,16 +911,41 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                 const creditMarkupPercent =
                   finalPrice > 0 ? (creditMarkupAmount / finalPrice) * 100 : 0;
 
+                const shippingCostVal = includeShipping
+                  ? Math.max(0, parseFloat(shippingCostInput) || 0)
+                  : 0;
+                const shippingMarginVal = includeShipping
+                  ? Math.max(0, parseFloat(shippingMarginInput) || 0)
+                  : 0;
+                const shippingChargeVal = includeShipping
+                  ? Number((shippingCostVal + shippingMarginVal).toFixed(2))
+                  : 0;
+                const shippingAppliedToCredit =
+                  includeShipping && shippingApplyTo === 'credit' ? shippingChargeVal : 0;
+                const shippingAppliedToCash =
+                  includeShipping && shippingApplyTo === 'cash' ? shippingChargeVal : 0;
+
+                const grandCreditTotal = Number(
+                  (effectiveCreditTotal + shippingAppliedToCredit).toFixed(2)
+                );
+                const cashTotalWithShipping = Number(
+                  (finalPrice + shippingAppliedToCash).toFixed(2)
+                );
+
                 const unitCost = Math.max(0, Number(selectedProduct.cost) || 0);
-                const creditProfit = effectiveCreditTotal - unitCost;
+                const totalCostWithShipping = unitCost + shippingCostVal;
+                const totalCreditRevenue = Number(
+                  (effectiveCreditTotal + shippingChargeVal).toFixed(2)
+                );
+                const creditProfit = totalCreditRevenue - totalCostWithShipping;
                 const creditMarginPct =
-                  effectiveCreditTotal > 0 ? (creditProfit / effectiveCreditTotal) * 100 : 0;
+                  totalCreditRevenue > 0 ? (creditProfit / totalCreditRevenue) * 100 : 0;
                 const creditRoiOnCostPct =
-                  unitCost > 0 ? (creditProfit / unitCost) * 100 : 0;
+                  totalCostWithShipping > 0 ? (creditProfit / totalCostWithShipping) * 100 : 0;
 
                 const rawDown = Math.max(0, parseFloat(creditDownPaymentInput) || 0);
-                const safeDownPayment = Math.min(effectiveCreditTotal, rawDown);
-                const financedBalance = Math.max(0, effectiveCreditTotal - safeDownPayment);
+                const safeDownPayment = Math.min(grandCreditTotal, rawDown);
+                const financedBalance = Math.max(0, grandCreditTotal - safeDownPayment);
                 const safeInstallments = Math.max(1, Math.round(Number(creditInstallments) || 1));
                 const quotaAmount = financedBalance / safeInstallments;
 
@@ -926,8 +960,9 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                     // ignore storage write error
                   }
                   if (creditDownPct !== null) {
+                    const nextGrand = nextCreditTotal + shippingAppliedToCredit;
                     setCreditDownPaymentInput(
-                      String(Math.round((nextCreditTotal * creditDownPct) / 100))
+                      String(Math.round((nextGrand * creditDownPct) / 100))
                     );
                   }
                 };
@@ -936,8 +971,9 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                   setCreditTotalInput(rawVal);
                   const numeric = parseFloat(rawVal);
                   if (!Number.isNaN(numeric) && numeric >= 0 && creditDownPct !== null) {
+                    const nextGrand = numeric + shippingAppliedToCredit;
                     setCreditDownPaymentInput(
-                      String(Math.round((numeric * creditDownPct) / 100))
+                      String(Math.round((nextGrand * creditDownPct) / 100))
                     );
                   }
                 };
@@ -1012,6 +1048,18 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                       >
                         L&nbsp;{finalPrice.toFixed(2)}
                       </p>
+
+                      {includeShipping && shippingAppliedToCash > 0 && (
+                        <div className="mt-2 px-3 py-1 rounded-xl bg-white/90 border border-blue-200 text-xs font-extrabold text-blue-900 tabular-nums flex items-center gap-1.5">
+                          <Truck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span>
+                            Contado + Envío (L&nbsp;{shippingAppliedToCash.toFixed(2)}):{' '}
+                            <strong className="text-blue-950">
+                              L&nbsp;{cashTotalWithShipping.toFixed(2)}
+                            </strong>
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {canViewCostPrice && (
@@ -1080,11 +1128,19 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
 
                           <div className="text-right ml-auto">
                             <span className="block text-[10px] font-semibold uppercase tracking-wider text-amber-800">
-                              Total Crédito
+                              {shippingAppliedToCredit > 0
+                                ? 'Total Crédito (con Envío)'
+                                : 'Total Crédito'}
                             </span>
                             <span className="text-2xl sm:text-3xl font-black text-amber-950 tabular-nums whitespace-nowrap">
-                              L&nbsp;{effectiveCreditTotal.toFixed(2)}
+                              L&nbsp;{grandCreditTotal.toFixed(2)}
                             </span>
+                            {shippingAppliedToCredit > 0 && (
+                              <span className="block text-[10px] font-bold text-amber-800 tabular-nums">
+                                Artículo L&nbsp;{effectiveCreditTotal.toFixed(2)} + Envío L&nbsp;
+                                {shippingAppliedToCredit.toFixed(2)}
+                              </span>
+                            )}
                           </div>
                         </div>
 
@@ -1139,15 +1195,181 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                           </div>
                         </div>
 
+                        {/* Shipping / Freight & Fuel Option inside Credit Calculator */}
+                        <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={includeShipping}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setIncludeShipping(checked);
+                                  if (!checked) {
+                                    setShippingCostInput('');
+                                    setShippingMarginInput('');
+                                  }
+                                }}
+                                className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 cursor-pointer"
+                              />
+                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-950">
+                                <Truck className="w-4 h-4 text-sky-600 shrink-0" />
+                                <span>Con Envío / Flete y Combustible</span>
+                              </span>
+                            </label>
+
+                            {includeShipping && (
+                              <div className="flex items-center bg-white p-0.5 rounded-lg border border-sky-200">
+                                <button
+                                  type="button"
+                                  onClick={() => setShippingApplyTo('credit')}
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                    shippingApplyTo === 'credit'
+                                      ? 'bg-amber-700 text-white'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  Sumar al Crédito
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setShippingApplyTo('cash')}
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                    shippingApplyTo === 'cash'
+                                      ? 'bg-emerald-700 text-white'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  Sumar al Contado
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {includeShipping && (
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div className="space-y-1">
+                                  <label className="block text-[11px] font-bold text-sky-900">
+                                    Costo Envío / Combustible (L.)
+                                  </label>
+                                  <div className="relative">
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
+                                      L.
+                                    </span>
+                                    <input
+                                      type="number"
+                                      inputMode="decimal"
+                                      enterKeyHint="done"
+                                      min="0"
+                                      step="any"
+                                      placeholder="0.00"
+                                      value={shippingCostInput}
+                                      onFocus={(e) => e.target.select()}
+                                      onChange={(e) => setShippingCostInput(e.target.value)}
+                                      className="w-full pl-7 pr-2.5 py-1.5 bg-white border border-sky-300 rounded-xl text-xs font-bold tabular-nums text-slate-900 outline-none focus:ring-2 focus:ring-sky-500/30"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="block text-[11px] font-bold text-emerald-800">
+                                    Margen Ganancia Envío (L.)
+                                  </label>
+                                  <div className="relative">
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
+                                      L.
+                                    </span>
+                                    <input
+                                      type="number"
+                                      inputMode="decimal"
+                                      enterKeyHint="done"
+                                      min="0"
+                                      step="any"
+                                      placeholder="0.00"
+                                      value={shippingMarginInput}
+                                      onFocus={(e) => e.target.select()}
+                                      onChange={(e) => setShippingMarginInput(e.target.value)}
+                                      className="w-full pl-7 pr-2.5 py-1.5 bg-white border border-emerald-300 rounded-xl text-xs font-bold tabular-nums text-emerald-900 outline-none focus:ring-2 focus:ring-emerald-500/30"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="block text-[11px] font-bold text-slate-700">
+                                    Cobro Envío al Cliente (L.)
+                                  </label>
+                                  <div className="relative">
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
+                                      L.
+                                    </span>
+                                    <input
+                                      type="number"
+                                      inputMode="decimal"
+                                      enterKeyHint="done"
+                                      min="0"
+                                      step="any"
+                                      placeholder="0.00"
+                                      value={shippingChargeVal > 0 ? String(shippingChargeVal) : ''}
+                                      onFocus={(e) => e.target.select()}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        const targetCharge = Math.max(0, parseFloat(raw) || 0);
+                                        if (raw === '') {
+                                          setShippingCostInput('');
+                                          setShippingMarginInput('');
+                                          return;
+                                        }
+                                        const currCost = Math.max(0, parseFloat(shippingCostInput) || 0);
+                                        if (currCost > 0) {
+                                          const nextMargin = Math.max(
+                                            0,
+                                            Number((targetCharge - currCost).toFixed(2))
+                                          );
+                                          setShippingMarginInput(String(nextMargin));
+                                        } else {
+                                          setShippingCostInput(String(targetCharge));
+                                          setShippingMarginInput('0');
+                                        }
+                                      }}
+                                      className="w-full pl-7 pr-2.5 py-1.5 bg-sky-100/70 border border-sky-400 rounded-xl text-xs font-black tabular-nums text-sky-950 outline-none focus:ring-2 focus:ring-sky-500/30"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-950 pt-0.5">
+                                <span className="font-semibold">
+                                  {shippingApplyTo === 'credit'
+                                    ? `Se suma +L. ${shippingChargeVal.toFixed(2)} al total financiado al crédito.`
+                                    : `Envío de L. ${shippingChargeVal.toFixed(2)} se cobra al contado (no entra en cuotas).`}
+                                </span>
+                                {shippingMarginVal > 0 && (
+                                  <span className="font-extrabold text-emerald-700 tabular-nums">
+                                    Ganancia envío: +L.&nbsp;{shippingMarginVal.toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
                         {/* Live Credit Profit Breakdown (Cost vs Selected Credit Total) */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3 bg-white border border-emerald-200/90 rounded-xl p-3 tabular-nums">
                           <div>
                             <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              Precio Costo
+                              {shippingCostVal > 0 ? 'Costo Total (Art. + Envío)' : 'Precio Costo'}
                             </span>
                             <span className="text-xs sm:text-sm font-bold text-slate-800 whitespace-nowrap">
-                              {unitCost > 0 ? `L\u00A0${unitCost.toFixed(2)}` : 'Sin costo reg.'}
+                              {totalCostWithShipping > 0
+                                ? `L\u00A0${totalCostWithShipping.toFixed(2)}`
+                                : 'Sin costo reg.'}
                             </span>
+                            {shippingCostVal > 0 && (
+                              <span className="block text-[10px] text-slate-500">
+                                Art. L&nbsp;{unitCost.toFixed(2)} + Flete L&nbsp;{shippingCostVal.toFixed(2)}
+                              </span>
+                            )}
                           </div>
 
                           <div>
@@ -1163,7 +1385,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                               >
                                 {creditProfit >= 0 ? '+' : '-'}L&nbsp;{Math.abs(creditProfit).toFixed(2)}
                               </span>
-                              {unitCost > 0 && (
+                              {totalCostWithShipping > 0 && (
                                 <span className="text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
                                   ({creditRoiOnCostPct.toFixed(1)}% s/costo · {creditMarginPct.toFixed(1)}% margen)
                                 </span>
@@ -1236,7 +1458,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                   inputMode="decimal"
                                   enterKeyHint="done"
                                   min="0"
-                                  max={effectiveCreditTotal}
+                                  max={grandCreditTotal}
                                   step="any"
                                   value={creditDownPaymentInput}
                                   onFocus={(e) => e.target.select()}
@@ -1249,7 +1471,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                               </div>
                               <div className="flex flex-wrap items-center gap-1">
                                 {[0, 10, 20, 30, 50].map((pct) => {
-                                  const presetVal = Math.round((effectiveCreditTotal * pct) / 100);
+                                  const presetVal = Math.round((grandCreditTotal * pct) / 100);
                                   const isSelected =
                                     creditDownPct === pct ||
                                     Math.round(safeDownPayment) === presetVal;
@@ -1370,7 +1592,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                             <p className="text-[11px] text-slate-600 tabular-nums">
                               Plan listo:{' '}
                               <strong className="text-slate-900">
-                                L&nbsp;{effectiveCreditTotal.toFixed(2)}
+                                L&nbsp;{grandCreditTotal.toFixed(2)}
                               </strong>{' '}
                               · Prima{' '}
                               <strong className="text-slate-900">
@@ -1380,6 +1602,13 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                               <strong className="text-amber-900">
                                 L&nbsp;{quotaAmount.toFixed(2)}
                               </strong>
+                              {includeShipping && shippingChargeVal > 0 && (
+                                <span className="text-sky-800 font-bold">
+                                  {' '}
+                                  · Envío L&nbsp;{shippingChargeVal.toFixed(2)} (
+                                  {shippingApplyTo === 'credit' ? 'en crédito' : 'al contado'})
+                                </span>
+                              )}
                             </p>
 
                             <div className="flex flex-wrap items-center gap-2">
@@ -1387,7 +1616,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                 type="button"
                                 disabled={isExportingQuote !== null}
                                 onClick={async () => {
-                                  if (effectiveCreditTotal <= 0) {
+                                  if (grandCreditTotal <= 0) {
                                     showToast(
                                       'Ingresa un precio total al crédito válido antes de generar la imagen.',
                                       'warning'
@@ -1397,12 +1626,18 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                   const payload: CreditQuoteSharePayload = {
                                     product: selectedProduct,
                                     storeSettings,
-                                    creditTotal: Number(effectiveCreditTotal.toFixed(2)),
+                                    creditTotal: Number(grandCreditTotal.toFixed(2)),
                                     downPayment: Number(safeDownPayment.toFixed(2)),
                                     financedBalance: Number(financedBalance.toFixed(2)),
                                     frequency: creditFrequency,
                                     installments: safeInstallments,
                                     installmentAmount: Number(quotaAmount.toFixed(2)),
+                                    ...(includeShipping && shippingChargeVal > 0
+                                      ? {
+                                          shippingCharge: Number(shippingChargeVal.toFixed(2)),
+                                          shippingApplyTo,
+                                        }
+                                      : {}),
                                   };
                                   setIsExportingQuote('image');
                                   try {
@@ -1435,7 +1670,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                 type="button"
                                 disabled={isExportingQuote !== null}
                                 onClick={async () => {
-                                  if (effectiveCreditTotal <= 0) {
+                                  if (grandCreditTotal <= 0) {
                                     showToast(
                                       'Ingresa un precio total al crédito válido antes de generar el PDF.',
                                       'warning'
@@ -1445,12 +1680,18 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                   const payload: CreditQuoteSharePayload = {
                                     product: selectedProduct,
                                     storeSettings,
-                                    creditTotal: Number(effectiveCreditTotal.toFixed(2)),
+                                    creditTotal: Number(grandCreditTotal.toFixed(2)),
                                     downPayment: Number(safeDownPayment.toFixed(2)),
                                     financedBalance: Number(financedBalance.toFixed(2)),
                                     frequency: creditFrequency,
                                     installments: safeInstallments,
                                     installmentAmount: Number(quotaAmount.toFixed(2)),
+                                    ...(includeShipping && shippingChargeVal > 0
+                                      ? {
+                                          shippingCharge: Number(shippingChargeVal.toFixed(2)),
+                                          shippingApplyTo,
+                                        }
+                                      : {}),
                                   };
                                   setIsExportingQuote('pdf');
                                   try {
@@ -1483,7 +1724,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                 type="button"
                                 disabled={isExportingQuote !== null}
                                 onClick={async () => {
-                                  if (effectiveCreditTotal <= 0) {
+                                  if (grandCreditTotal <= 0) {
                                     showToast(
                                       'Ingresa un precio total al crédito válido antes de enviar por WhatsApp.',
                                       'warning'
@@ -1493,12 +1734,18 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                   const payload: CreditQuoteSharePayload = {
                                     product: selectedProduct,
                                     storeSettings,
-                                    creditTotal: Number(effectiveCreditTotal.toFixed(2)),
+                                    creditTotal: Number(grandCreditTotal.toFixed(2)),
                                     downPayment: Number(safeDownPayment.toFixed(2)),
                                     financedBalance: Number(financedBalance.toFixed(2)),
                                     frequency: creditFrequency,
                                     installments: safeInstallments,
                                     installmentAmount: Number(quotaAmount.toFixed(2)),
+                                    ...(includeShipping && shippingChargeVal > 0
+                                      ? {
+                                          shippingCharge: Number(shippingChargeVal.toFixed(2)),
+                                          shippingApplyTo,
+                                        }
+                                      : {}),
                                   };
                                   const whatsappText = buildCreditQuoteWhatsAppText(payload);
                                   setIsExportingQuote('whatsapp');
@@ -1595,7 +1842,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    if (effectiveCreditTotal <= 0) {
+                                    if (grandCreditTotal <= 0) {
                                       showToast(
                                         'Ingresa un precio total al crédito válido antes de pasar a POS.',
                                         'warning'
@@ -1611,6 +1858,11 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                       frequency: creditFrequency,
                                       installments: safeInstallments,
                                       installmentAmount: Number(quotaAmount.toFixed(2)),
+                                      shippingEnabled: includeShipping && shippingChargeVal > 0,
+                                      shippingCost: Number(shippingCostVal.toFixed(2)),
+                                      shippingProfit: Number(shippingMarginVal.toFixed(2)),
+                                      shippingCharge: Number(shippingChargeVal.toFixed(2)),
+                                      shippingApplyTo,
                                     });
                                   }}
                                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-sm sm:ml-auto"

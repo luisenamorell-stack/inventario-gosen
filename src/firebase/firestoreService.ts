@@ -5318,6 +5318,14 @@ function parseSaleDocsFromSnapshot(snapshot: any, slug: string): SaleRecord[] {
       subtotal: Number(data.subtotal) || 0,
       discount: Number(data.discount) || 0,
       tax: Number(data.tax) || 0,
+      shippingFee: data.shippingFee !== undefined ? Number(data.shippingFee) : undefined,
+      shippingCost: data.shippingCost !== undefined ? Number(data.shippingCost) : undefined,
+      shippingProfit: data.shippingProfit !== undefined ? Number(data.shippingProfit) : undefined,
+      shippingApplyTo:
+        data.shippingApplyTo === 'credit' || data.shippingApplyTo === 'cash'
+          ? data.shippingApplyTo
+          : undefined,
+      shippingNotes: data.shippingNotes ? String(data.shippingNotes).trim() : undefined,
       total: Number(data.total) || 0,
       cashPriceTotal: data.cashPriceTotal !== undefined ? Number(data.cashPriceTotal) : undefined,
       paymentMethod: data.paymentMethod || 'cash',
@@ -5878,6 +5886,25 @@ export async function recordSaleInFirestore(
     subtotal: Number(saleData.subtotal) || 0,
     discount: Number(saleData.discount) || 0,
     tax: Number(saleData.tax) || 0,
+    shippingFee:
+      saleData.shippingFee !== undefined && Number(saleData.shippingFee) > 0
+        ? Number(Number(saleData.shippingFee).toFixed(2))
+        : undefined,
+    shippingCost:
+      saleData.shippingCost !== undefined && Number(saleData.shippingCost) >= 0
+        ? Number(Number(saleData.shippingCost).toFixed(2))
+        : undefined,
+    shippingProfit:
+      saleData.shippingProfit !== undefined
+        ? Number(Number(saleData.shippingProfit).toFixed(2))
+        : undefined,
+    shippingApplyTo:
+      saleData.shippingApplyTo === 'credit' || saleData.shippingApplyTo === 'cash'
+        ? saleData.shippingApplyTo
+        : undefined,
+    shippingNotes: saleData.shippingNotes
+      ? String(saleData.shippingNotes).trim().slice(0, 200)
+      : undefined,
     total: totalVal,
     cashPriceTotal: saleData.cashPriceTotal !== undefined ? Number(saleData.cashPriceTotal) : undefined,
     paymentMethod: String(saleData.paymentMethod || 'cash').slice(0, 50),
@@ -6295,6 +6322,26 @@ export async function updateSaleInFirestore(
     subtotal: Number(updatedSale.subtotal) || 0,
     discount: Number(updatedSale.discount) || 0,
     tax: Number(updatedSale.tax) || 0,
+    shippingFee:
+      updatedSale.shippingFee !== undefined
+        ? Number(updatedSale.shippingFee)
+        : originalSale.shippingFee,
+    shippingCost:
+      updatedSale.shippingCost !== undefined
+        ? Number(updatedSale.shippingCost)
+        : originalSale.shippingCost,
+    shippingProfit:
+      updatedSale.shippingProfit !== undefined
+        ? Number(updatedSale.shippingProfit)
+        : originalSale.shippingProfit,
+    shippingApplyTo:
+      updatedSale.shippingApplyTo !== undefined
+        ? updatedSale.shippingApplyTo
+        : originalSale.shippingApplyTo,
+    shippingNotes:
+      updatedSale.shippingNotes !== undefined
+        ? String(updatedSale.shippingNotes).trim().slice(0, 200)
+        : originalSale.shippingNotes,
     total: totalVal,
     cashPriceTotal:
       updatedSale.cashPriceTotal !== undefined

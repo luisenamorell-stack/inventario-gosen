@@ -654,13 +654,14 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
     const controlMeta: CreditAccountControlMeta | undefined = creditAccountControls[sale.id];
     const totalSale = Math.max(0, Number(sale.total) || 0);
 
-    const calculatedItemsCost = (sale.items || []).reduce((acc, it) => {
-      const unitCost =
-        Number(it.cost) > 0
-          ? Number(it.cost)
-          : inventoryCostMap.get((it.code || '').trim().toLowerCase()) || 0;
-      return acc + unitCost * (Number(it.quantity) || 1);
-    }, 0);
+    const calculatedItemsCost =
+      (sale.items || []).reduce((acc, it) => {
+        const unitCost =
+          Number(it.cost) > 0
+            ? Number(it.cost)
+            : inventoryCostMap.get((it.code || '').trim().toLowerCase()) || 0;
+        return acc + unitCost * (Number(it.quantity) || 1);
+      }, 0) + (Number(sale.shippingCost) || 0);
 
     const hasCustomCost =
       controlMeta?.customTotalCost !== undefined &&
@@ -2542,9 +2543,12 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
       salesCount += 1;
       const netRev = Math.max(
         0,
-        (Number(s.subtotal) || Number(s.total) || 0) - (Number(s.discount) || 0)
+        (Number(s.subtotal) || Number(s.total) || 0) -
+          (Number(s.discount) || 0) +
+          (Number(s.shippingFee) || 0)
       );
       grossSalesRevenue += netRev;
+      totalCostOfGoods += Number(s.shippingCost) || 0;
       (s.items || []).forEach((it) => {
         const unitCost =
           Number(it.cost) || inventoryCostMap.get((it.code || '').trim().toLowerCase()) || 0;

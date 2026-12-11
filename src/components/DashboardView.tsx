@@ -145,9 +145,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       const netSaleRev = Math.max(
         0,
-        (Number(s.subtotal) || Number(s.total) || 0) - (Number(s.discount) || 0)
+        (Number(s.subtotal) || Number(s.total) || 0) -
+          (Number(s.discount) || 0) +
+          (Number(s.shippingFee) || 0)
       );
-      let saleCost = 0;
+      let saleCost = Number(s.shippingCost) || 0;
       (s.items || []).forEach((it) => {
         const unitCost =
           Number(it.cost) ||

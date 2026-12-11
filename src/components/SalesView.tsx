@@ -118,6 +118,7 @@ import {
   Star,
   UtensilsCrossed,
   Clock,
+  Truck,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -475,6 +476,12 @@ export const SalesView: React.FC<SalesViewProps> = ({
     'daily' | 'weekly' | 'biweekly' | 'monthly'
   >('weekly');
   const [creditAssignedCollectorPos, setCreditAssignedCollectorPos] = useState<string>('');
+  const [posIncludeShipping, setPosIncludeShipping] = useState<boolean>(false);
+  const [posShippingCostInput, setPosShippingCostInput] = useState<string>('');
+  const [posShippingMarginMode, setPosShippingMarginMode] = useState<'amount' | 'percent'>('amount');
+  const [posShippingMarginInput, setPosShippingMarginInput] = useState<string>('');
+  const [posShippingApplyTo, setPosShippingApplyTo] = useState<'credit' | 'cash'>('credit');
+  const [posShippingNotes, setPosShippingNotes] = useState<string>('');
   const lastConsumedCreditHandoffRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -549,6 +556,29 @@ export const SalesView: React.FC<SalesViewProps> = ({
     setCreditPaymentFrequencyPos(pendingCreditHandoff.frequency);
     setCreditCustomQuota(pendingCreditHandoff.installmentAmount.toFixed(2));
     setCreditDueDate(defaultNextDate);
+    if (pendingCreditHandoff.shippingEnabled && (pendingCreditHandoff.shippingCharge || 0) > 0) {
+      setPosIncludeShipping(true);
+      setPosShippingCostInput(
+        (pendingCreditHandoff.shippingCost || 0) > 0
+          ? Number(pendingCreditHandoff.shippingCost).toFixed(2)
+          : ''
+      );
+      setPosShippingMarginMode('amount');
+      setPosShippingMarginInput(
+        (pendingCreditHandoff.shippingProfit || 0) > 0
+          ? Number(pendingCreditHandoff.shippingProfit).toFixed(2)
+          : ''
+      );
+      setPosShippingApplyTo(pendingCreditHandoff.shippingApplyTo === 'cash' ? 'cash' : 'credit');
+      setPosShippingNotes('');
+    } else {
+      setPosIncludeShipping(false);
+      setPosShippingCostInput('');
+      setPosShippingMarginMode('amount');
+      setPosShippingMarginInput('');
+      setPosShippingApplyTo('credit');
+      setPosShippingNotes('');
+    }
     if (mobilePosTab === 'catalog') {
       setMobilePosTab('cart');
     }
@@ -559,15 +589,21 @@ export const SalesView: React.FC<SalesViewProps> = ({
         : pendingCreditHandoff.frequency === 'biweekly'
         ? 'quincenales'
         : 'mensuales';
+    const handoffShippingText =
+      pendingCreditHandoff.shippingEnabled && (pendingCreditHandoff.shippingCharge || 0) > 0
+        ? ` · Envío L. ${Number(pendingCreditHandoff.shippingCharge).toFixed(2)} (${
+            pendingCreditHandoff.shippingApplyTo === 'cash' ? 'al contado' : 'al crédito'
+          })`
+        : '';
 
     if (availableStock <= 0) {
       showToast(
-        `"${prod.name}" cargado en POS al crédito (Total L. ${pendingCreditHandoff.creditTotal.toFixed(2)}), pero aparece con stock 0 en bodega.`,
+        `"${prod.name}" cargado en POS al crédito (Total L. ${pendingCreditHandoff.creditTotal.toFixed(2)}${handoffShippingText}), pero aparece con stock 0 en bodega.`,
         'warning'
       );
     } else {
       showToast(
-        `Plan al crédito cargado en POS: L. ${pendingCreditHandoff.creditTotal.toFixed(2)} · Prima L. ${pendingCreditHandoff.downPayment.toFixed(2)} · ${pendingCreditHandoff.installments} cuotas ${freqLabel} de L. ${pendingCreditHandoff.installmentAmount.toFixed(2)}.`,
+        `Plan al crédito cargado en POS: L. ${pendingCreditHandoff.creditTotal.toFixed(2)}${handoffShippingText} · Prima L. ${pendingCreditHandoff.downPayment.toFixed(2)} · ${pendingCreditHandoff.installments} cuotas ${freqLabel} de L. ${pendingCreditHandoff.installmentAmount.toFixed(2)}.`,
         'success'
       );
     }
@@ -1663,6 +1699,12 @@ export const SalesView: React.FC<SalesViewProps> = ({
     setCreditArticleModel('');
     setCreditPaymentFrequencyPos('weekly');
     setCreditAssignedCollectorPos('');
+    setPosIncludeShipping(false);
+    setPosShippingCostInput('');
+    setPosShippingMarginMode('amount');
+    setPosShippingMarginInput('');
+    setPosShippingApplyTo('credit');
+    setPosShippingNotes('');
     setSaleNotes('');
     setPosIncludeWarranty(false);
     setPosWarrantyDuration('30 Días');
@@ -1745,9 +1787,38 @@ export const SalesView: React.FC<SalesViewProps> = ({
     return applyTax ? Number((subtotalAfterDiscount * 0.15).toFixed(2)) : 0;
   }, [applyTax, subtotalAfterDiscount]);
 
+  // Shipping / Freight & Fuel calculations
+  const posShippingCost = useMemo(() => {
+    if (!posIncludeShipping) return 0;
+    return Number(Math.max(0, parseFloat(posShippingCostInput) || 0).toFixed(2));
+  }, [posIncludeShipping, posShippingCostInput]);
+
+  const posShippingProfit = useMemo(() => {
+    if (!posIncludeShipping) return 0;
+    const rawMargin = Math.max(0, parseFloat(posShippingMarginInput) || 0);
+    if (posShippingMarginMode === 'percent') {
+      return Number(((posShippingCost * rawMargin) / 100).toFixed(2));
+    }
+    return Number(rawMargin.toFixed(2));
+  }, [posIncludeShipping, posShippingCost, posShippingMarginMode, posShippingMarginInput]);
+
+  const posShippingCharge = useMemo(() => {
+    if (!posIncludeShipping) return 0;
+    return Number((posShippingCost + posShippingProfit).toFixed(2));
+  }, [posIncludeShipping, posShippingCost, posShippingProfit]);
+
+  const shippingAddedToCredit =
+    paymentMethod === 'credit' && posIncludeShipping && posShippingApplyTo === 'credit'
+      ? posShippingCharge
+      : 0;
+  const shippingPaidCashInCredit =
+    paymentMethod === 'credit' && posIncludeShipping && posShippingApplyTo === 'cash'
+      ? posShippingCharge
+      : 0;
+
   const cartTotal = useMemo(() => {
-    return Number((subtotalAfterDiscount + taxAmount).toFixed(2));
-  }, [subtotalAfterDiscount, taxAmount]);
+    return Number((subtotalAfterDiscount + taxAmount + posShippingCharge).toFixed(2));
+  }, [subtotalAfterDiscount, taxAmount, posShippingCharge]);
 
   // Default Credit Total from per-item creditPrice (if defined in inventory or edited in cart), discount, and 15% ISV
   const defaultCartCreditCalc = useMemo(() => {
@@ -1774,14 +1845,24 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
   const defaultCartCreditTotal = defaultCartCreditCalc.total;
 
-  // Effective total when selling on credit (uses custom financed price if entered, or defaultCartCreditTotal)
-  const effectiveCreditTotal = useMemo(() => {
+  // Merchandise credit total (before shipping)
+  const baseCreditTotal = useMemo(() => {
     const parsedManual = parseFloat(creditTotalPriceInput);
     if (!Number.isNaN(parsedManual) && parsedManual > 0) {
       return Number(parsedManual.toFixed(2));
     }
     return defaultCartCreditTotal;
   }, [creditTotalPriceInput, defaultCartCreditTotal]);
+
+  // Portion of credit invoice that is financed in installments (includes shipping only when Sumar al Crédito)
+  const financedCreditBase = useMemo(() => {
+    return Number((baseCreditTotal + shippingAddedToCredit).toFixed(2));
+  }, [baseCreditTotal, shippingAddedToCredit]);
+
+  // Grand total of the credit invoice (merchandise credit + shipping fee)
+  const effectiveCreditTotal = useMemo(() => {
+    return Number((baseCreditTotal + posShippingCharge).toFixed(2));
+  }, [baseCreditTotal, posShippingCharge]);
 
   const activeCheckoutTotal = paymentMethod === 'credit' ? effectiveCreditTotal : cartTotal;
 
@@ -1935,27 +2016,54 @@ export const SalesView: React.FC<SalesViewProps> = ({
       const saleNumber = `VTA-${now.getFullYear().toString().slice(-2)}${(now.getMonth() + 1).toString().padStart(2, '0')}${now.getDate().toString().padStart(2, '0')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
       const isCredit = paymentMethod === 'credit';
+      const hasShipping = posIncludeShipping && posShippingCharge > 0;
+      const appliedShippingFee = hasShipping ? posShippingCharge : 0;
+      const appliedShippingCost = hasShipping ? posShippingCost : 0;
+      const appliedShippingProfit = hasShipping ? posShippingProfit : 0;
+      const appliedShippingMode: 'credit' | 'cash' | undefined = hasShipping
+        ? isCredit
+          ? posShippingApplyTo
+          : 'cash'
+        : undefined;
+      const shippingUpfrontCash =
+        isCredit && hasShipping && posShippingApplyTo === 'cash' ? appliedShippingFee : 0;
       const finalSaleTotal = isCredit ? effectiveCreditTotal : cartTotal;
       const initialDeposit = isCredit
-        ? Number(Math.min(finalSaleTotal, Math.max(0, parseFloat(creditInitialDeposit) || 0)).toFixed(2))
+        ? Number(
+            Math.min(financedCreditBase, Math.max(0, parseFloat(creditInitialDeposit) || 0)).toFixed(2)
+          )
+        : 0;
+      const totalUpfrontCreditPaid = isCredit
+        ? Number((initialDeposit + shippingUpfrontCash).toFixed(2))
         : 0;
       const computedBalanceDue = isCredit
-        ? Math.max(0, Number((finalSaleTotal - initialDeposit).toFixed(2)))
+        ? Math.max(0, Number((finalSaleTotal - totalUpfrontCreditPaid).toFixed(2)))
         : 0;
-      const initialPaymentsList: CreditPaymentAbone[] =
-        isCredit && initialDeposit > 0
-          ? [
-              {
-                id: `abn_init_${Date.now()}`,
-                amount: initialDeposit,
-                paymentMethod: 'cash',
-                timestamp: Date.now(),
-                date: dateFormatted,
-                receivedBy: userSession?.userName || 'Administrador',
-                notes: 'Prima / Abono inicial en compra',
-              },
-            ]
-          : [];
+      const initialPaymentsList: CreditPaymentAbone[] = [];
+      if (isCredit && initialDeposit > 0) {
+        initialPaymentsList.push({
+          id: `abn_init_${Date.now()}`,
+          amount: initialDeposit,
+          paymentMethod: 'cash',
+          timestamp: Date.now(),
+          date: dateFormatted,
+          receivedBy: userSession?.userName || 'Administrador',
+          notes: 'Prima / Abono inicial en compra',
+        });
+      }
+      if (isCredit && shippingUpfrontCash > 0) {
+        initialPaymentsList.push({
+          id: `abn_ship_${Date.now() + 1}`,
+          amount: shippingUpfrontCash,
+          paymentMethod: 'cash',
+          timestamp: Date.now() + 1,
+          date: dateFormatted,
+          receivedBy: userSession?.userName || 'Administrador',
+          notes: `Envío / Flete cobrado al contado${
+            posShippingNotes.trim() ? ` (${posShippingNotes.trim()})` : ''
+          }`,
+        });
+      }
 
       // Compute loyalty points update if applicable
       const cleanCustName = customerName.trim() || matchedLoyaltyCustomer?.name || 'Consumidor Final';
@@ -1996,6 +2104,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
       // Resolve line items & exact reconciled totals (avoiding cent-level rounding drift and preserving discount/ISV)
       const parsedManualCredit = parseFloat(creditTotalPriceInput);
       const usesManualCreditTotal = isCredit && !Number.isNaN(parsedManualCredit) && parsedManualCredit > 0;
+      const merchandiseCreditTarget = baseCreditTotal;
 
       const finalItemsForSale: SaleItem[] = isCredit
         ? (() => {
@@ -2025,17 +2134,17 @@ export const SalesView: React.FC<SalesViewProps> = ({
               });
             }
 
-            // Proportional scaling from base credit subtotals to manual credit total
+            // Proportional scaling from base credit subtotals to manual merchandise credit total (excluding shipping)
             const baseSum = baseCreditItems.reduce(
               (acc, entry) => acc + entry.baseUnit * entry.it.quantity,
               0
             );
             const scaled = baseCreditItems.map(({ it, baseUnit }) => {
-              const ratio = baseSum > 0 ? finalSaleTotal / baseSum : 1;
+              const ratio = baseSum > 0 ? merchandiseCreditTarget / baseSum : 1;
               const scaledUnit =
                 baseSum > 0
                   ? Number((baseUnit * ratio).toFixed(2))
-                  : Number((finalSaleTotal / Math.max(1, totalCartItemsCount)).toFixed(2));
+                  : Number((merchandiseCreditTarget / Math.max(1, totalCartItemsCount)).toFixed(2));
               const lineSub = Number((scaledUnit * it.quantity).toFixed(2));
               return {
                 ...it,
@@ -2047,7 +2156,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
             });
 
             const sumScaled = Number(scaled.reduce((s, x) => s + x.subtotal, 0).toFixed(2));
-            const centDiff = Number((finalSaleTotal - sumScaled).toFixed(2));
+            const centDiff = Number((merchandiseCreditTarget - sumScaled).toFixed(2));
             if (Math.abs(centDiff) > 0 && scaled.length > 0) {
               const lastIdx = scaled.length - 1;
               const target = scaled[lastIdx];
@@ -2084,7 +2193,12 @@ export const SalesView: React.FC<SalesViewProps> = ({
       );
       const reconciledTotal = isCredit
         ? finalSaleTotal
-        : Number(Math.max(0, rawItemsSubtotal - finalDiscountForSale + finalTaxForSale).toFixed(2));
+        : Number(
+            Math.max(
+              0,
+              rawItemsSubtotal - finalDiscountForSale + finalTaxForSale + appliedShippingFee
+            ).toFixed(2)
+          );
 
       // Build temporary sale snapshot to resolve initial CreditContractData when paymentMethod === 'credit'
       const baseSaleData: Omit<SaleRecord, 'id'> = {
@@ -2096,6 +2210,11 @@ export const SalesView: React.FC<SalesViewProps> = ({
         subtotal: rawItemsSubtotal,
         discount: finalDiscountForSale,
         tax: finalTaxForSale,
+        shippingFee: hasShipping ? appliedShippingFee : undefined,
+        shippingCost: hasShipping ? appliedShippingCost : undefined,
+        shippingProfit: hasShipping ? appliedShippingProfit : undefined,
+        shippingApplyTo: appliedShippingMode,
+        shippingNotes: hasShipping && posShippingNotes.trim() ? posShippingNotes.trim() : undefined,
         total: reconciledTotal,
         cashPriceTotal: isCredit ? cartTotal : undefined,
         paymentMethod,
@@ -2103,7 +2222,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
           paymentMethod === 'cash'
             ? Number(numericCashGiven.toFixed(2))
             : paymentMethod === 'credit'
-            ? initialDeposit
+            ? totalUpfrontCreditPaid
             : reconciledTotal,
         change: paymentMethod === 'cash' ? Number(Math.max(0, numericCashGiven - reconciledTotal).toFixed(2)) : 0,
         balanceDue: computedBalanceDue,
@@ -2189,7 +2308,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
         initialCreditContract = {
           ...resolved,
           creditTotalValue: finalSaleTotal,
-          downPaymentValue: initialDeposit,
+          downPaymentValue: totalUpfrontCreditPaid,
           financedBalance: computedBalanceDue,
           customerAddress: cleanCustAddress || resolved.customerAddress,
           installationAddress: cleanCustAddress || resolved.installationAddress,
@@ -2599,6 +2718,17 @@ export const SalesView: React.FC<SalesViewProps> = ({
     }
     if (sale.tax > 0) {
       text += `*15% ISV:* L. ${sale.tax.toFixed(2)}\n`;
+    }
+    if ((Number(sale.shippingFee) || 0) > 0) {
+      const shipTag =
+        sale.paymentMethod === 'credit'
+          ? sale.shippingApplyTo === 'cash'
+            ? ' (cobrado al contado)'
+            : ' (sumado al crédito)'
+          : '';
+      text += `🚚 *Envío / Flete${shipTag}:* L. ${(Number(sale.shippingFee) || 0).toFixed(2)}${
+        sale.shippingNotes ? ` _(${sale.shippingNotes})_` : ''
+      }\n`;
     }
     text += `*TOTAL FACTURA:* L. ${sale.total.toFixed(2)}\n`;
     text += `━━━━━━━━━━━━━━━━━━━━━\n`;
@@ -3167,11 +3297,15 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
   // Helper to compute exact cost, net revenue (excluding ISV), profit and margin for a single sale
   const getSaleFinancials = (sale: SaleRecord) => {
+    const shippingRevenue = Number(sale.shippingFee) || 0;
+    const shippingInternalCost = Number(sale.shippingCost) || 0;
     const netRevenue = Math.max(
       0,
-      (Number(sale.subtotal) || Number(sale.total) || 0) - (Number(sale.discount) || 0)
+      (Number(sale.subtotal) || Number(sale.total) || 0) -
+        (Number(sale.discount) || 0) +
+        shippingRevenue
     );
-    let totalCost = 0;
+    let totalCost = shippingInternalCost;
     (sale.items || []).forEach((it) => {
       const unitCost =
         Number(it.cost) ||
@@ -5265,7 +5399,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                         enterKeyHint="done"
                         step="0.01"
                         min="0"
-                        max={effectiveCreditTotal}
+                        max={financedCreditBase}
                         placeholder="0.00"
                         value={creditInitialDeposit}
                         onChange={(e) => {
@@ -5316,7 +5450,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                         placeholder={(() => {
                           const fin = Math.max(
                             0,
-                            effectiveCreditTotal - (parseFloat(creditInitialDeposit) || 0)
+                            financedCreditBase - (parseFloat(creditInitialDeposit) || 0)
                           );
                           const cnt = Math.max(1, parseInt(creditInstallmentsCount, 10) || 6);
                           return (fin / cnt).toFixed(2);
@@ -5329,8 +5463,10 @@ export const SalesView: React.FC<SalesViewProps> = ({
                           if (numQuota > 0) {
                             const cnt = Math.max(1, parseInt(creditInstallmentsCount, 10) || 6);
                             const prima = Math.max(0, parseFloat(creditInitialDeposit) || 0);
-                            const impliedTotal = Number((prima + numQuota * cnt).toFixed(2));
-                            setCreditTotalPriceInput(impliedTotal.toFixed(2));
+                            const impliedMerchTotal = Number(
+                              Math.max(0, prima + numQuota * cnt - shippingAddedToCredit).toFixed(2)
+                            );
+                            setCreditTotalPriceInput(impliedMerchTotal.toFixed(2));
                           }
                         }}
                         className="w-full px-2 py-1 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-900"
@@ -5424,7 +5560,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                         L.{' '}
                         {Math.max(
                           0,
-                          effectiveCreditTotal - (parseFloat(creditInitialDeposit) || 0)
+                          financedCreditBase - (parseFloat(creditInitialDeposit) || 0)
                         ).toFixed(2)}
                       </strong>
                     </span>
@@ -5438,14 +5574,26 @@ export const SalesView: React.FC<SalesViewProps> = ({
                           }
                           const fin = Math.max(
                             0,
-                            effectiveCreditTotal - (parseFloat(creditInitialDeposit) || 0)
+                            financedCreditBase - (parseFloat(creditInitialDeposit) || 0)
                           );
                           const cnt = Math.max(1, parseInt(creditInstallmentsCount, 10) || 6);
                           return (fin / cnt).toFixed(2);
                         })()}{' '}
-                        × {Math.max(1, parseInt(creditInstallmentsCount, 10) || 6)}m
+                        × {Math.max(1, parseInt(creditInstallmentsCount, 10) || 6)}
                       </strong>
                     </span>
+                    {shippingPaidCashInCredit > 0 && (
+                      <span className="w-full text-[10.5px] font-extrabold text-sky-900 bg-sky-100/80 border border-sky-200 rounded-lg px-2 py-1 flex items-center justify-between">
+                        <span>Cobro hoy al contado (Prima + Envío):</span>
+                        <strong className="tabular-nums">
+                          L.{' '}
+                          {(
+                            (parseFloat(creditInitialDeposit) || 0) +
+                            shippingPaidCashInCredit
+                          ).toFixed(2)}
+                        </strong>
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -5518,6 +5666,216 @@ export const SalesView: React.FC<SalesViewProps> = ({
                         : `L. ${cashChange.toFixed(2)}`}
                     </span>
                   </div>
+                </div>
+              )}
+
+              {/* Shipping / Freight & Fuel Option Bar (Available for cash, card, transfer & credit sales) */}
+              {cart.length > 0 && (
+                <div className="p-2.5 bg-sky-50/80 border border-sky-200 rounded-xl space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={posIncludeShipping}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setPosIncludeShipping(checked);
+                          if (!checked) {
+                            setPosShippingCostInput('');
+                            setPosShippingMarginInput('');
+                            setPosShippingNotes('');
+                          }
+                          if (paymentMethod === 'credit') {
+                            setCreditCustomQuota('');
+                          }
+                        }}
+                        className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 cursor-pointer"
+                      />
+                      <span className="text-xs font-extrabold text-sky-950 flex items-center gap-1">
+                        <Truck className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                        <span>Con Envío / Flete y Combustible</span>
+                      </span>
+                    </label>
+
+                    {posIncludeShipping && posShippingCharge > 0 && (
+                      <span className="text-[11px] font-black text-sky-900 bg-white border border-sky-200 px-2 py-0.5 rounded-lg tabular-nums">
+                        + L. {posShippingCharge.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+
+                  {posIncludeShipping && (
+                    <div className="space-y-2 pt-1.5 border-t border-sky-200/70">
+                      {paymentMethod === 'credit' && (
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[10px] font-extrabold text-sky-900 uppercase tracking-wide">
+                            Aplicar envío a:
+                          </span>
+                          <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-sky-200">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPosShippingApplyTo('credit');
+                                setCreditCustomQuota('');
+                              }}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition-colors cursor-pointer ${
+                                posShippingApplyTo === 'credit'
+                                  ? 'bg-sky-600 text-white'
+                                  : 'text-sky-900 hover:bg-sky-50'
+                              }`}
+                            >
+                              Sumar al Crédito
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPosShippingApplyTo('cash');
+                                setCreditCustomQuota('');
+                              }}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition-colors cursor-pointer ${
+                                posShippingApplyTo === 'cash'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'text-sky-900 hover:bg-sky-50'
+                              }`}
+                            >
+                              Cobrar al Contado
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div>
+                          <label className="block text-[10px] font-bold text-sky-900 mb-0.5 truncate">
+                            Costo Flete/Comb.
+                          </label>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="any"
+                            placeholder="0.00"
+                            value={posShippingCostInput}
+                            onChange={(e) => {
+                              setPosShippingCostInput(e.target.value);
+                              if (paymentMethod === 'credit') setCreditCustomQuota('');
+                            }}
+                            className="w-full px-2 py-1 bg-white border border-sky-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500 tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-0.5">
+                            <label className="text-[10px] font-bold text-sky-900 truncate">
+                              Margen
+                            </label>
+                            <div className="inline-flex items-center bg-white rounded border border-sky-200 overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (posShippingMarginMode === 'percent') {
+                                    setPosShippingMarginMode('amount');
+                                    setPosShippingMarginInput(
+                                      posShippingProfit > 0 ? posShippingProfit.toFixed(2) : ''
+                                    );
+                                  }
+                                }}
+                                className={`px-1 text-[9px] font-black cursor-pointer ${
+                                  posShippingMarginMode === 'amount'
+                                    ? 'bg-sky-700 text-white'
+                                    : 'text-sky-700'
+                                }`}
+                              >
+                                L.
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (posShippingMarginMode === 'amount') {
+                                    setPosShippingMarginMode('percent');
+                                    const pct =
+                                      posShippingCost > 0
+                                        ? (posShippingProfit / posShippingCost) * 100
+                                        : 0;
+                                    setPosShippingMarginInput(pct > 0 ? pct.toFixed(1) : '');
+                                  }
+                                }}
+                                className={`px-1 text-[9px] font-black cursor-pointer ${
+                                  posShippingMarginMode === 'percent'
+                                    ? 'bg-sky-700 text-white'
+                                    : 'text-sky-700'
+                                }`}
+                              >
+                                %
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="any"
+                            placeholder="0"
+                            value={posShippingMarginInput}
+                            onChange={(e) => {
+                              setPosShippingMarginInput(e.target.value);
+                              if (paymentMethod === 'credit') setCreditCustomQuota('');
+                            }}
+                            className="w-full px-2 py-1 bg-white border border-sky-300 rounded-lg text-xs font-bold text-emerald-700 focus:outline-none focus:ring-1 focus:ring-sky-500 tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-sky-900 mb-0.5 truncate">
+                            Cobro Cliente (L.)
+                          </label>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="any"
+                            placeholder="0.00"
+                            value={posShippingCharge > 0 ? String(posShippingCharge) : ''}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === '') {
+                                setPosShippingCostInput('');
+                                setPosShippingMarginInput('');
+                                if (paymentMethod === 'credit') setCreditCustomQuota('');
+                                return;
+                              }
+                              const target = Math.max(0, parseFloat(raw) || 0);
+                              setPosShippingMarginMode('amount');
+                              if (target >= posShippingCost) {
+                                const nextMargin = Number((target - posShippingCost).toFixed(2));
+                                setPosShippingMarginInput(nextMargin > 0 ? String(nextMargin) : '');
+                              } else {
+                                setPosShippingCostInput(String(Number(target.toFixed(2))));
+                                setPosShippingMarginInput('');
+                              }
+                              if (paymentMethod === 'credit') setCreditCustomQuota('');
+                            }}
+                            className="w-full px-2 py-1 bg-white border border-sky-400 rounded-lg text-xs font-black text-sky-950 focus:outline-none focus:ring-1 focus:ring-sky-500 tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <input
+                          type="text"
+                          placeholder="Destino / Ruta de envío (Opcional, ej. Col. Kennedy, Choloma)"
+                          value={posShippingNotes}
+                          onChange={(e) => setPosShippingNotes(e.target.value)}
+                          className="flex-1 min-w-[160px] px-2 py-1 bg-white border border-sky-200 rounded-lg text-[11px] text-slate-800 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                        />
+                        {posShippingCharge > 0 && (
+                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg tabular-nums shrink-0">
+                            Ganancia envío: L. {posShippingProfit.toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -7939,6 +8297,20 @@ export const SalesView: React.FC<SalesViewProps> = ({
                     <div className="flex justify-between">
                       <span>15% ISV:</span>
                       <span>L. {completedSale.tax.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {(Number(completedSale.shippingFee) || 0) > 0 && (
+                    <div className="flex justify-between text-sky-800 font-semibold">
+                      <span>
+                        Envío / Flete
+                        {completedSale.paymentMethod === 'credit'
+                          ? completedSale.shippingApplyTo === 'cash'
+                            ? ' (al contado)'
+                            : ' (al crédito)'
+                          : ''}
+                        {completedSale.shippingNotes ? ` · ${completedSale.shippingNotes}` : ''}:
+                      </span>
+                      <span>L. {(Number(completedSale.shippingFee) || 0).toFixed(2)}</span>
                     </div>
                   )}
                   <div className="flex justify-between font-bold text-sm border-t border-dashed border-slate-300 pt-1.5 text-slate-900">

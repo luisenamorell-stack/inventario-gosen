@@ -587,6 +587,11 @@ export interface SaleRecord {
   subtotal: number;
   discount: number;
   tax: number;
+  shippingFee?: number;
+  shippingCost?: number;
+  shippingProfit?: number;
+  shippingApplyTo?: 'credit' | 'cash';
+  shippingNotes?: string;
   total: number;
   cashPriceTotal?: number;
   paymentMethod: 'cash' | 'card' | 'transfer' | 'credit' | 'other';
@@ -1013,6 +1018,11 @@ export interface PriceCheckerCreditHandoff {
   frequency: 'weekly' | 'biweekly' | 'monthly';
   installments: number;
   installmentAmount: number;
+  shippingEnabled?: boolean;
+  shippingCost?: number;
+  shippingProfit?: number;
+  shippingCharge?: number;
+  shippingApplyTo?: 'credit' | 'cash';
 }
 
 export function isStoreCreditCalculatorEnabled(
