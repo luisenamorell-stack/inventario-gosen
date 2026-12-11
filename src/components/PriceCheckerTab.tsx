@@ -1100,321 +1100,123 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                     )}
 
                     {canUseCreditCalculator && isCreditEligible ? (
-                      <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 sm:p-5 text-left space-y-4">
-                        {/* Credit Price Header */}
-                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-amber-200/80">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
-                              <CreditCard className="w-4 h-4" />
-                            </div>
+                      <div className="rounded-2xl border border-slate-200 bg-white text-left overflow-hidden shadow-xs">
+                        {/* Live Result Anchor: Cuota & Total always visible at a glance */}
+                        <div className="bg-slate-900 text-white px-4 sm:px-5 py-4">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h3 className="text-sm font-bold text-slate-900">
-                                  Precio al Crédito
-                                </h3>
-                                <span className="text-[11px] font-semibold text-amber-800">
-                                  · Aplica desde L.&nbsp;4,000
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-slate-600 tabular-nums">
-                                {creditMarkupAmount > 0
-                                  ? `Sube +L. ${creditMarkupAmount.toFixed(2)} (+${creditMarkupPercent.toFixed(1)}%) sobre contado`
-                                  : configuredCreditPrice > finalPrice
-                                  ? 'Precio financiado asignado al artículo'
-                                  : 'Ajusta el % de aumento o total al crédito'}
+                              <span className="text-xs font-medium text-amber-300">
+                                Cuota {frequencyConfig.label.toLowerCase()} ({safeInstallments} {frequencyConfig.unitPlural})
+                              </span>
+                              <p className="text-3xl sm:text-4xl font-black tracking-tight tabular-nums whitespace-nowrap mt-0.5">
+                                L&nbsp;{quotaAmount.toFixed(2)}
+                              </p>
+                            </div>
+
+                            <div className="text-left sm:text-right">
+                              <span className="text-xs font-medium text-slate-300">
+                                {shippingAppliedToCredit > 0
+                                  ? 'Total crédito (incl. envío)'
+                                  : 'Total al crédito'}
+                              </span>
+                              <p className="text-xl sm:text-2xl font-extrabold text-white tabular-nums whitespace-nowrap mt-0.5">
+                                L&nbsp;{grandCreditTotal.toFixed(2)}
                               </p>
                             </div>
                           </div>
 
-                          <div className="text-right ml-auto">
-                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-amber-800">
-                              {shippingAppliedToCredit > 0
-                                ? 'Total Crédito (con Envío)'
-                                : 'Total Crédito'}
+                          <div className="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300 tabular-nums">
+                            <span>
+                              Prima:{' '}
+                              <strong className="text-white font-semibold">
+                                L&nbsp;{safeDownPayment.toFixed(2)}
+                              </strong>
                             </span>
-                            <span className="text-2xl sm:text-3xl font-black text-amber-950 tabular-nums whitespace-nowrap">
-                              L&nbsp;{grandCreditTotal.toFixed(2)}
+                            <span aria-hidden="true" className="text-slate-500">·</span>
+                            <span>
+                              Saldo a financiar:{' '}
+                              <strong className="text-white font-semibold">
+                                L&nbsp;{financedBalance.toFixed(2)}
+                              </strong>
                             </span>
-                            {shippingAppliedToCredit > 0 && (
-                              <span className="block text-[10px] font-bold text-amber-800 tabular-nums">
-                                Artículo L&nbsp;{effectiveCreditTotal.toFixed(2)} + Envío L&nbsp;
-                                {shippingAppliedToCredit.toFixed(2)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Surcharge % Presets + Direct Total Override */}
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end pb-3 border-b border-amber-200/70">
-                          <div className="sm:col-span-7 space-y-1.5">
-                            <label className="block text-xs font-semibold text-slate-600">
-                              Aumento al Crédito (% sobre contado)
-                            </label>
-                            <div className="flex flex-wrap items-center gap-1">
-                              {[10, 15, 20, 25, 30, 40, 50].map((pct) => {
-                                const isCurrentPct =
-                                  Math.abs(creditMarkupPercent - pct) < 0.35;
-                                return (
-                                  <button
-                                    key={pct}
-                                    type="button"
-                                    onClick={() => applyCreditMarkupPct(pct)}
-                                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer tabular-nums ${
-                                      isCurrentPct
-                                        ? 'bg-slate-900 text-white border-slate-900'
-                                        : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/60'
-                                    }`}
-                                  >
-                                    +{pct}%
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <div className="sm:col-span-5 space-y-1.5">
-                            <label className="block text-xs font-semibold text-slate-600">
-                              Precio Crédito Manual (L.)
-                            </label>
-                            <div className="relative">
-                              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                                L.
-                              </span>
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                enterKeyHint="done"
-                                min={finalPrice}
-                                step="any"
-                                value={creditTotalInput}
-                                onFocus={(e) => e.target.select()}
-                                onChange={(e) => handleCreditTotalDirectChange(e.target.value)}
-                                className="w-full pl-8 pr-3 py-1.5 bg-white border border-amber-300 rounded-xl text-sm font-bold tabular-nums text-slate-900 focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 outline-none"
-                              />
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Shipping / Freight & Fuel Option inside Credit Calculator */}
-                        <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                              <input
-                                type="checkbox"
-                                checked={includeShipping}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  setIncludeShipping(checked);
-                                  if (!checked) {
-                                    setShippingCostInput('');
-                                    setShippingMarginInput('');
-                                  }
-                                }}
-                                className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 cursor-pointer"
-                              />
-                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-950">
-                                <Truck className="w-4 h-4 text-sky-600 shrink-0" />
-                                <span>Con Envío / Flete y Combustible</span>
-                              </span>
-                            </label>
-
-                            {includeShipping && (
-                              <div className="flex items-center bg-white p-0.5 rounded-lg border border-sky-200">
-                                <button
-                                  type="button"
-                                  onClick={() => setShippingApplyTo('credit')}
-                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                                    shippingApplyTo === 'credit'
-                                      ? 'bg-amber-700 text-white'
-                                      : 'text-slate-600 hover:text-slate-900'
-                                  }`}
-                                >
-                                  Sumar al Crédito
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setShippingApplyTo('cash')}
-                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                                    shippingApplyTo === 'cash'
-                                      ? 'bg-emerald-700 text-white'
-                                      : 'text-slate-600 hover:text-slate-900'
-                                  }`}
-                                >
-                                  Sumar al Contado
-                                </button>
-                              </div>
-                            )}
-                          </div>
-
-                          {includeShipping && (
-                            <div className="space-y-2">
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                <div className="space-y-1">
-                                  <label className="block text-[11px] font-bold text-sky-900">
-                                    Costo Envío / Combustible (L.)
-                                  </label>
-                                  <div className="relative">
-                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
-                                      L.
-                                    </span>
-                                    <input
-                                      type="number"
-                                      inputMode="decimal"
-                                      enterKeyHint="done"
-                                      min="0"
-                                      step="any"
-                                      placeholder="0.00"
-                                      value={shippingCostInput}
-                                      onFocus={(e) => e.target.select()}
-                                      onChange={(e) => setShippingCostInput(e.target.value)}
-                                      className="w-full pl-7 pr-2.5 py-1.5 bg-white border border-sky-300 rounded-xl text-xs font-bold tabular-nums text-slate-900 outline-none focus:ring-2 focus:ring-sky-500/30"
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className="space-y-1">
-                                  <label className="block text-[11px] font-bold text-emerald-800">
-                                    Margen Ganancia Envío (L.)
-                                  </label>
-                                  <div className="relative">
-                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
-                                      L.
-                                    </span>
-                                    <input
-                                      type="number"
-                                      inputMode="decimal"
-                                      enterKeyHint="done"
-                                      min="0"
-                                      step="any"
-                                      placeholder="0.00"
-                                      value={shippingMarginInput}
-                                      onFocus={(e) => e.target.select()}
-                                      onChange={(e) => setShippingMarginInput(e.target.value)}
-                                      className="w-full pl-7 pr-2.5 py-1.5 bg-white border border-emerald-300 rounded-xl text-xs font-bold tabular-nums text-emerald-900 outline-none focus:ring-2 focus:ring-emerald-500/30"
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className="space-y-1">
-                                  <label className="block text-[11px] font-bold text-slate-700">
-                                    Cobro Envío al Cliente (L.)
-                                  </label>
-                                  <div className="relative">
-                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
-                                      L.
-                                    </span>
-                                    <input
-                                      type="number"
-                                      inputMode="decimal"
-                                      enterKeyHint="done"
-                                      min="0"
-                                      step="any"
-                                      placeholder="0.00"
-                                      value={shippingChargeVal > 0 ? String(shippingChargeVal) : ''}
-                                      onFocus={(e) => e.target.select()}
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        const targetCharge = Math.max(0, parseFloat(raw) || 0);
-                                        if (raw === '') {
-                                          setShippingCostInput('');
-                                          setShippingMarginInput('');
-                                          return;
-                                        }
-                                        const currCost = Math.max(0, parseFloat(shippingCostInput) || 0);
-                                        if (currCost > 0) {
-                                          const nextMargin = Math.max(
-                                            0,
-                                            Number((targetCharge - currCost).toFixed(2))
-                                          );
-                                          setShippingMarginInput(String(nextMargin));
-                                        } else {
-                                          setShippingCostInput(String(targetCharge));
-                                          setShippingMarginInput('0');
-                                        }
-                                      }}
-                                      className="w-full pl-7 pr-2.5 py-1.5 bg-sky-100/70 border border-sky-400 rounded-xl text-xs font-black tabular-nums text-sky-950 outline-none focus:ring-2 focus:ring-sky-500/30"
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-950 pt-0.5">
-                                <span className="font-semibold">
-                                  {shippingApplyTo === 'credit'
-                                    ? `Se suma +L. ${shippingChargeVal.toFixed(2)} al total financiado al crédito.`
-                                    : `Envío de L. ${shippingChargeVal.toFixed(2)} se cobra al contado (no entra en cuotas).`}
+                            {includeShipping && shippingAppliedToCash > 0 && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-500">·</span>
+                                <span className="text-emerald-300 font-semibold">
+                                  Hoy al contado (prima + envío): L&nbsp;
+                                  {(safeDownPayment + shippingAppliedToCash).toFixed(2)}
                                 </span>
-                                {shippingMarginVal > 0 && (
-                                  <span className="font-extrabold text-emerald-700 tabular-nums">
-                                    Ganancia envío: +L.&nbsp;{shippingMarginVal.toFixed(2)}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Live Credit Profit Breakdown (Cost vs Selected Credit Total) */}
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3 bg-white border border-emerald-200/90 rounded-xl p-3 tabular-nums">
-                          <div>
-                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              {shippingCostVal > 0 ? 'Costo Total (Art. + Envío)' : 'Precio Costo'}
-                            </span>
-                            <span className="text-xs sm:text-sm font-bold text-slate-800 whitespace-nowrap">
-                              {totalCostWithShipping > 0
-                                ? `L\u00A0${totalCostWithShipping.toFixed(2)}`
-                                : 'Sin costo reg.'}
-                            </span>
-                            {shippingCostVal > 0 && (
-                              <span className="block text-[10px] text-slate-500">
-                                Art. L&nbsp;{unitCost.toFixed(2)} + Flete L&nbsp;{shippingCostVal.toFixed(2)}
-                              </span>
+                              </>
                             )}
                           </div>
+                        </div>
 
-                          <div>
-                            <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-700">
-                              <TrendingUp className="w-3 h-3 shrink-0" />
-                              <span>Ganancia al Crédito</span>
-                            </span>
-                            <div className="flex items-baseline gap-1.5 flex-wrap">
-                              <span
-                                className={`text-sm sm:text-base font-black whitespace-nowrap ${
-                                  creditProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                                }`}
-                              >
-                                {creditProfit >= 0 ? '+' : '-'}L&nbsp;{Math.abs(creditProfit).toFixed(2)}
+                        <div className="divide-y divide-slate-100">
+                          {/* Step 1: Credit Price */}
+                          <div className="p-4 sm:p-5 space-y-3">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <h3 className="text-sm font-bold text-slate-900">
+                                1. Precio al crédito
+                              </h3>
+                              <span className="text-xs text-slate-500 tabular-nums">
+                                {creditMarkupAmount >= 0 ? '+' : '-'}L&nbsp;
+                                {Math.abs(creditMarkupAmount).toFixed(2)} (
+                                {creditMarkupPercent >= 0 ? '+' : ''}
+                                {creditMarkupPercent.toFixed(0)}% vs contado)
                               </span>
-                              {totalCostWithShipping > 0 && (
-                                <span className="text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
-                                  ({creditRoiOnCostPct.toFixed(1)}% s/costo · {creditMarginPct.toFixed(1)}% margen)
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row gap-2.5">
+                              <div className="relative sm:w-44 shrink-0">
+                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                                  L.
                                 </span>
-                              )}
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  enterKeyHint="done"
+                                  min={finalPrice}
+                                  step="any"
+                                  value={creditTotalInput}
+                                  onFocus={(e) => e.target.select()}
+                                  onChange={(e) => handleCreditTotalDirectChange(e.target.value)}
+                                  className="w-full min-h-[42px] pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold tabular-nums text-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 outline-none"
+                                />
+                              </div>
+
+                              <div className="grid grid-cols-5 gap-1.5 flex-1">
+                                {[15, 20, 25, 30, 40].map((pct) => {
+                                  const isCurrentPct =
+                                    Math.abs(creditMarkupPercent - pct) < 0.35;
+                                  return (
+                                    <button
+                                      key={pct}
+                                      type="button"
+                                      onClick={() => applyCreditMarkupPct(pct)}
+                                      className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                                        isCurrentPct
+                                          ? 'bg-slate-900 text-white border-slate-900'
+                                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      +{pct}%
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
                           </div>
 
-                          <div className="sm:text-right">
-                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-amber-700">
-                              Extra sobre Contado
-                            </span>
-                            <span className="text-xs sm:text-sm font-extrabold text-amber-900 whitespace-nowrap">
-                              {creditMarkupAmount >= 0 ? '+' : '-'}L&nbsp;
-                              {Math.abs(creditMarkupAmount).toFixed(2)} ({creditMarkupPercent >= 0 ? '+' : ''}
-                              {creditMarkupPercent.toFixed(1)}%)
-                            </span>
-                          </div>
-                        </div>
+                          {/* Step 2: Payment Frequency, Down Payment & Installments */}
+                          <div className="p-4 sm:p-5 space-y-4">
+                            <div className="flex items-center justify-between gap-2">
+                              <h3 className="text-sm font-bold text-slate-900">
+                                2. Prima y cuotas
+                              </h3>
+                            </div>
 
-                        {/* Quick Installment Calculator */}
-                        <div className="space-y-3.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
-                              <Calculator className="w-3.5 h-3.5 text-amber-700" />
-                              <span>Calculador Rápido de Prima y Cuotas</span>
-                            </span>
-
-                            {/* Frequency Selector */}
-                            <div className="flex items-center bg-white p-0.5 rounded-lg border border-amber-200">
+                            {/* Segmented Frequency Selector */}
+                            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl">
                               {(
                                 [
                                   { id: 'weekly', label: 'Semanal' },
@@ -1431,9 +1233,9 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                       freq.id === 'weekly' ? 16 : freq.id === 'biweekly' ? 12 : 6
                                     );
                                   }}
-                                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                                     creditFrequency === freq.id
-                                      ? 'bg-slate-900 text-white'
+                                      ? 'bg-white text-slate-900 shadow-xs'
                                       : 'text-slate-600 hover:text-slate-900'
                                   }`}
                                 >
@@ -1441,285 +1243,351 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                 </button>
                               ))}
                             </div>
-                          </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                            {/* Prima Input + Quick Percentages */}
-                            <div className="space-y-1.5">
-                              <label className="block text-xs font-semibold text-slate-600">
-                                Prima / Enganche (L.)
-                              </label>
-                              <div className="relative">
-                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                                  L.
-                                </span>
-                                <input
-                                  type="number"
-                                  inputMode="decimal"
-                                  enterKeyHint="done"
-                                  min="0"
-                                  max={grandCreditTotal}
-                                  step="any"
-                                  value={creditDownPaymentInput}
-                                  onFocus={(e) => e.target.select()}
-                                  onChange={(e) => {
-                                    setCreditDownPct(null);
-                                    setCreditDownPaymentInput(e.target.value);
-                                  }}
-                                  className="w-full pl-8 pr-3 py-2 bg-white border border-amber-300 rounded-xl text-sm font-bold tabular-nums text-slate-900 focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 outline-none"
-                                />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              {/* Prima Input + 4 Presets */}
+                              <div className="space-y-2">
+                                <label className="block text-xs font-semibold text-slate-600">
+                                  Prima inicial (L.)
+                                </label>
+                                <div className="relative">
+                                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                                    L.
+                                  </span>
+                                  <input
+                                    type="number"
+                                    inputMode="decimal"
+                                    enterKeyHint="done"
+                                    min="0"
+                                    max={grandCreditTotal}
+                                    step="any"
+                                    value={creditDownPaymentInput}
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) => {
+                                      setCreditDownPct(null);
+                                      setCreditDownPaymentInput(e.target.value);
+                                    }}
+                                    className="w-full min-h-[42px] pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold tabular-nums text-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 outline-none"
+                                  />
+                                </div>
+                                <div className="grid grid-cols-4 gap-1.5">
+                                  {[0, 10, 20, 30].map((pct) => {
+                                    const presetVal = Math.round((grandCreditTotal * pct) / 100);
+                                    const isSelected =
+                                      creditDownPct === pct ||
+                                      Math.round(safeDownPayment) === presetVal;
+                                    return (
+                                      <button
+                                        key={pct}
+                                        type="button"
+                                        onClick={() => {
+                                          setCreditDownPct(pct);
+                                          setCreditDownPaymentInput(String(presetVal));
+                                        }}
+                                        className={`min-h-[34px] px-1.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                                          isSelected
+                                            ? 'bg-amber-600 text-white border-amber-600'
+                                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        {pct === 0 ? 'Sin prima' : `${pct}%`}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
-                              <div className="flex flex-wrap items-center gap-1">
-                                {[0, 10, 20, 30, 50].map((pct) => {
-                                  const presetVal = Math.round((grandCreditTotal * pct) / 100);
-                                  const isSelected =
-                                    creditDownPct === pct ||
-                                    Math.round(safeDownPayment) === presetVal;
-                                  return (
+
+                              {/* Installments Stepper + 4 Presets */}
+                              <div className="space-y-2">
+                                <label className="block text-xs font-semibold text-slate-600">
+                                  Número de cuotas ({frequencyConfig.unitPlural})
+                                </label>
+                                <div className="flex items-center">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCreditInstallments((prev) => Math.max(1, prev - 1))
+                                    }
+                                    className="min-h-[42px] px-3.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 border-r-0 rounded-l-xl font-bold text-slate-700 text-base cursor-pointer"
+                                  >
+                                    -
+                                  </button>
+                                  <input
+                                    type="number"
+                                    inputMode="numeric"
+                                    pattern="[0-9]*"
+                                    enterKeyHint="done"
+                                    min="1"
+                                    max="120"
+                                    value={creditInstallments}
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) => {
+                                      const val = parseInt(e.target.value, 10);
+                                      setCreditInstallments(
+                                        Number.isNaN(val) ? 1 : Math.min(120, Math.max(1, val))
+                                      );
+                                    }}
+                                    className="w-full min-h-[42px] py-2 border border-slate-200 bg-slate-50 focus:bg-white text-center text-sm font-bold tabular-nums text-slate-900 outline-none focus:ring-2 focus:ring-slate-900/15 min-w-0"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCreditInstallments((prev) => Math.min(120, prev + 1))
+                                    }
+                                    className="min-h-[42px] px-3.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 border-l-0 rounded-r-xl font-bold text-slate-700 text-base cursor-pointer"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-4 gap-1.5">
+                                  {frequencyConfig.presets.slice(0, 4).map((count) => (
                                     <button
-                                      key={pct}
+                                      key={count}
                                       type="button"
-                                      onClick={() => {
-                                        setCreditDownPct(pct);
-                                        setCreditDownPaymentInput(String(presetVal));
-                                      }}
-                                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer tabular-nums ${
-                                        isSelected
-                                          ? 'bg-amber-700 text-white border-amber-700'
-                                          : 'bg-white text-slate-600 border-amber-200 hover:bg-amber-100/60'
+                                      onClick={() => setCreditInstallments(count)}
+                                      className={`min-h-[34px] px-1.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                                        safeInstallments === count
+                                          ? 'bg-amber-600 text-white border-amber-600'
+                                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                                       }`}
                                     >
-                                      {pct === 0 ? '0% Sin prima' : `${pct}%`}
+                                      {count}
                                     </button>
-                                  );
-                                })}
+                                  ))}
+                                </div>
                               </div>
                             </div>
+                          </div>
 
-                            {/* Installments Count Stepper + Presets */}
-                            <div className="space-y-1.5">
-                              <label className="block text-xs font-semibold text-slate-600">
-                                Cantidad de Cuotas ({frequencyConfig.unitPlural})
-                              </label>
-                              <div className="flex items-center">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCreditInstallments((prev) => Math.max(1, prev - 1))
-                                  }
-                                  className="px-3 py-2 bg-white hover:bg-amber-100/60 border border-amber-300 border-r-0 rounded-l-xl font-bold text-slate-700 text-sm cursor-pointer"
-                                >
-                                  -
-                                </button>
+                          {/* Step 3: Optional Shipping / Freight & Fuel */}
+                          <div className="p-4 sm:p-5 space-y-3">
+                            <div className="flex items-center justify-between gap-3">
+                              <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
                                 <input
-                                  type="number"
-                                  inputMode="numeric"
-                                  pattern="[0-9]*"
-                                  enterKeyHint="done"
-                                  min="1"
-                                  max="120"
-                                  value={creditInstallments}
-                                  onFocus={(e) => e.target.select()}
+                                  type="checkbox"
+                                  checked={includeShipping}
                                   onChange={(e) => {
-                                    const val = parseInt(e.target.value, 10);
-                                    setCreditInstallments(
-                                      Number.isNaN(val) ? 1 : Math.min(120, Math.max(1, val))
-                                    );
+                                    const checked = e.target.checked;
+                                    setIncludeShipping(checked);
+                                    if (!checked) {
+                                      setShippingCostInput('');
+                                      setShippingMarginInput('');
+                                    }
                                   }}
-                                  className="w-full py-2 border border-amber-300 bg-white text-center text-sm font-bold tabular-nums text-slate-900 outline-none focus:ring-2 focus:ring-amber-500/30 min-w-0"
+                                  className="w-4 h-4 rounded text-slate-900 focus:ring-slate-500 cursor-pointer"
                                 />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCreditInstallments((prev) => Math.min(120, prev + 1))
-                                  }
-                                  className="px-3 py-2 bg-white hover:bg-amber-100/60 border border-amber-300 border-l-0 rounded-r-xl font-bold text-slate-700 text-sm cursor-pointer"
-                                >
-                                  +
-                                </button>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1">
-                                {frequencyConfig.presets.map((count) => (
-                                  <button
-                                    key={count}
-                                    type="button"
-                                    onClick={() => setCreditInstallments(count)}
-                                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer tabular-nums ${
-                                      safeInstallments === count
-                                        ? 'bg-amber-700 text-white border-amber-700'
-                                        : 'bg-white text-slate-600 border-amber-200 hover:bg-amber-100/60'
-                                    }`}
-                                  >
-                                    {count}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
+                                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                                  <Truck className="w-4 h-4 text-slate-500 shrink-0" />
+                                  <span>3. Agregar envío / flete</span>
+                                </span>
+                              </label>
 
-                          {/* Live Quote Result Strip */}
-                          <div className="grid grid-cols-3 gap-2 sm:gap-3 bg-white border border-amber-200 rounded-xl p-3 sm:p-3.5 tabular-nums">
-                            <div>
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Prima
-                              </span>
-                              <span className="text-xs sm:text-sm font-bold text-slate-800 whitespace-nowrap">
-                                L&nbsp;{safeDownPayment.toFixed(2)}
-                              </span>
-                            </div>
-
-                            <div>
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Saldo a financiar
-                              </span>
-                              <span className="text-xs sm:text-sm font-bold text-slate-800 whitespace-nowrap">
-                                L&nbsp;{financedBalance.toFixed(2)}
-                              </span>
-                            </div>
-
-                            <div className="text-right">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-amber-700">
-                                Cuota {frequencyConfig.label} ({safeInstallments})
-                              </span>
-                              <span className="text-base sm:text-lg font-black text-amber-900 whitespace-nowrap">
-                                L&nbsp;{quotaAmount.toFixed(2)}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Plan Listo: Quote Export (PNG Image, PDF, WhatsApp) & One-Click POS Handoff */}
-                          <div className="pt-2.5 border-t border-amber-200/80 space-y-2.5">
-                            <p className="text-[11px] text-slate-600 tabular-nums">
-                              Plan listo:{' '}
-                              <strong className="text-slate-900">
-                                L&nbsp;{grandCreditTotal.toFixed(2)}
-                              </strong>{' '}
-                              · Prima{' '}
-                              <strong className="text-slate-900">
-                                L&nbsp;{safeDownPayment.toFixed(2)}
-                              </strong>{' '}
-                              · {safeInstallments} cuotas {frequencyConfig.label.toLowerCase()} de{' '}
-                              <strong className="text-amber-900">
-                                L&nbsp;{quotaAmount.toFixed(2)}
-                              </strong>
                               {includeShipping && shippingChargeVal > 0 && (
-                                <span className="text-sky-800 font-bold">
-                                  {' '}
-                                  · Envío L&nbsp;{shippingChargeVal.toFixed(2)} (
-                                  {shippingApplyTo === 'credit' ? 'en crédito' : 'al contado'})
+                                <span className="text-xs font-bold text-slate-700 tabular-nums whitespace-nowrap">
+                                  +L&nbsp;{shippingChargeVal.toFixed(2)}
                                 </span>
                               )}
-                            </p>
+                            </div>
 
-                            <div className="flex flex-wrap items-center gap-2">
+                            {includeShipping && (
+                              <div className="space-y-3 pt-1">
+                                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+                                  <button
+                                    type="button"
+                                    onClick={() => setShippingApplyTo('credit')}
+                                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                                      shippingApplyTo === 'credit'
+                                        ? 'bg-white text-slate-900 shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    Sumar al Crédito
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setShippingApplyTo('cash')}
+                                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                                      shippingApplyTo === 'cash'
+                                        ? 'bg-white text-emerald-800 shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    Cobrar al Contado
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                  <div className="space-y-1">
+                                    <label className="block text-xs font-semibold text-slate-600">
+                                      Costo flete / comb.
+                                    </label>
+                                    <div className="relative">
+                                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                                        L.
+                                      </span>
+                                      <input
+                                        type="number"
+                                        inputMode="decimal"
+                                        enterKeyHint="done"
+                                        min="0"
+                                        step="any"
+                                        placeholder="0.00"
+                                        value={shippingCostInput}
+                                        onFocus={(e) => e.target.select()}
+                                        onChange={(e) => setShippingCostInput(e.target.value)}
+                                        className="w-full min-h-[40px] pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold tabular-nums text-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/15 outline-none"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="block text-xs font-semibold text-slate-600">
+                                      Ganancia envío
+                                    </label>
+                                    <div className="relative">
+                                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                                        L.
+                                      </span>
+                                      <input
+                                        type="number"
+                                        inputMode="decimal"
+                                        enterKeyHint="done"
+                                        min="0"
+                                        step="any"
+                                        placeholder="0.00"
+                                        value={shippingMarginInput}
+                                        onFocus={(e) => e.target.select()}
+                                        onChange={(e) => setShippingMarginInput(e.target.value)}
+                                        className="w-full min-h-[40px] pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold tabular-nums text-emerald-700 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 outline-none"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="block text-xs font-semibold text-slate-900">
+                                      Total envío cliente
+                                    </label>
+                                    <div className="relative">
+                                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                                        L.
+                                      </span>
+                                      <input
+                                        type="number"
+                                        inputMode="decimal"
+                                        enterKeyHint="done"
+                                        min="0"
+                                        step="any"
+                                        placeholder="0.00"
+                                        value={shippingChargeVal > 0 ? String(shippingChargeVal) : ''}
+                                        onFocus={(e) => e.target.select()}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          if (raw === '') {
+                                            setShippingCostInput('');
+                                            setShippingMarginInput('');
+                                            return;
+                                          }
+                                          const targetCharge = Math.max(0, parseFloat(raw) || 0);
+                                          const currCost = Math.max(
+                                            0,
+                                            parseFloat(shippingCostInput) || 0
+                                          );
+                                          if (targetCharge >= currCost) {
+                                            const nextMargin = Number(
+                                              (targetCharge - currCost).toFixed(2)
+                                            );
+                                            setShippingMarginInput(
+                                              nextMargin > 0 ? String(nextMargin) : ''
+                                            );
+                                          } else {
+                                            setShippingCostInput(
+                                              String(Number(targetCharge.toFixed(2)))
+                                            );
+                                            setShippingMarginInput('');
+                                          }
+                                        }}
+                                        className="w-full min-h-[40px] pl-8 pr-3 py-1.5 bg-white border border-slate-400 rounded-xl text-sm font-black tabular-nums text-slate-900 focus:ring-2 focus:ring-slate-900/15 outline-none"
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <p className="text-xs text-slate-500">
+                                  {shippingApplyTo === 'credit'
+                                    ? `El envío de L. ${shippingChargeVal.toFixed(2)} se suma al total financiado en cuotas.`
+                                    : `El envío de L. ${shippingChargeVal.toFixed(2)} se cobra al contado (no entra en las cuotas).`}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Quiet Internal Profit Bar (Unboxed tabular metadata) */}
+                          <div className="px-4 sm:px-5 py-3 bg-slate-50/80 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs tabular-nums">
+                            <span className="text-slate-500">
+                              {shippingCostVal > 0 ? 'Costo (art. + envío): ' : 'Costo: '}
+                              <strong className="text-slate-800 font-semibold">
+                                {totalCostWithShipping > 0
+                                  ? `L\u00A0${totalCostWithShipping.toFixed(2)}`
+                                  : 'Sin costo'}
+                              </strong>
+                            </span>
+                            <span className="text-slate-500">
+                              Ganancia:{' '}
+                              <strong
+                                className={`font-bold ${
+                                  creditProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                                }`}
+                              >
+                                {creditProfit >= 0 ? '+' : '-'}L&nbsp;
+                                {Math.abs(creditProfit).toFixed(2)}
+                              </strong>
+                              {totalCostWithShipping > 0 && (
+                                <span className="text-slate-500">
+                                  {' '}
+                                  ({creditRoiOnCostPct.toFixed(0)}% s/costo)
+                                </span>
+                              )}
+                            </span>
+                          </div>
+
+                          {/* Clean Actions Footer */}
+                          <div className="p-4 sm:p-5 space-y-2.5 bg-white">
+                            {canSendToPos && onSendToPosCredit && (
                               <button
                                 type="button"
-                                disabled={isExportingQuote !== null}
-                                onClick={async () => {
+                                onClick={() => {
                                   if (grandCreditTotal <= 0) {
                                     showToast(
-                                      'Ingresa un precio total al crédito válido antes de generar la imagen.',
+                                      'Ingresa un precio total al crédito válido antes de pasar a POS.',
                                       'warning'
                                     );
                                     return;
                                   }
-                                  const payload: CreditQuoteSharePayload = {
+                                  playSound('click');
+                                  onSendToPosCredit({
+                                    id: `pc_credit_${Date.now()}`,
                                     product: selectedProduct,
-                                    storeSettings,
-                                    creditTotal: Number(grandCreditTotal.toFixed(2)),
+                                    creditTotal: Number(effectiveCreditTotal.toFixed(2)),
                                     downPayment: Number(safeDownPayment.toFixed(2)),
-                                    financedBalance: Number(financedBalance.toFixed(2)),
                                     frequency: creditFrequency,
                                     installments: safeInstallments,
                                     installmentAmount: Number(quotaAmount.toFixed(2)),
-                                    ...(includeShipping && shippingChargeVal > 0
-                                      ? {
-                                          shippingCharge: Number(shippingChargeVal.toFixed(2)),
-                                          shippingApplyTo,
-                                        }
-                                      : {}),
-                                  };
-                                  setIsExportingQuote('image');
-                                  try {
-                                    playSound('click');
-                                    await downloadCreditQuoteImage(payload);
-                                    showToast(
-                                      'Imagen de cotización con foto del artículo descargada.',
-                                      'success'
-                                    );
-                                  } catch {
-                                    showToast(
-                                      'No se pudo generar la imagen de cotización.',
-                                      'error'
-                                    );
-                                  } finally {
-                                    setIsExportingQuote(null);
-                                  }
+                                    shippingEnabled: includeShipping && shippingChargeVal > 0,
+                                    shippingCost: Number(shippingCostVal.toFixed(2)),
+                                    shippingProfit: Number(shippingMarginVal.toFixed(2)),
+                                    shippingCharge: Number(shippingChargeVal.toFixed(2)),
+                                    shippingApplyTo,
+                                  });
                                 }}
-                                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 active:scale-[0.99] text-white text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-sm"
+                                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-sm font-bold transition-all cursor-pointer whitespace-nowrap"
                               >
-                                {isExportingQuote === 'image' ? (
-                                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                                ) : (
-                                  <ImageIcon className="w-4 h-4 shrink-0" />
-                                )}
-                                <span>Imagen</span>
+                                <Receipt className="w-4 h-4 text-emerald-400 shrink-0" />
+                                <span>Facturar al Crédito en POS</span>
+                                <ArrowRight className="w-4 h-4 shrink-0" />
                               </button>
+                            )}
 
-                              <button
-                                type="button"
-                                disabled={isExportingQuote !== null}
-                                onClick={async () => {
-                                  if (grandCreditTotal <= 0) {
-                                    showToast(
-                                      'Ingresa un precio total al crédito válido antes de generar el PDF.',
-                                      'warning'
-                                    );
-                                    return;
-                                  }
-                                  const payload: CreditQuoteSharePayload = {
-                                    product: selectedProduct,
-                                    storeSettings,
-                                    creditTotal: Number(grandCreditTotal.toFixed(2)),
-                                    downPayment: Number(safeDownPayment.toFixed(2)),
-                                    financedBalance: Number(financedBalance.toFixed(2)),
-                                    frequency: creditFrequency,
-                                    installments: safeInstallments,
-                                    installmentAmount: Number(quotaAmount.toFixed(2)),
-                                    ...(includeShipping && shippingChargeVal > 0
-                                      ? {
-                                          shippingCharge: Number(shippingChargeVal.toFixed(2)),
-                                          shippingApplyTo,
-                                        }
-                                      : {}),
-                                  };
-                                  setIsExportingQuote('pdf');
-                                  try {
-                                    playSound('click');
-                                    await downloadCreditQuotePdf(payload);
-                                    showToast(
-                                      'Cotización en PDF generada y descargada con éxito.',
-                                      'success'
-                                    );
-                                  } catch {
-                                    showToast(
-                                      'No se pudo generar la cotización en PDF.',
-                                      'error'
-                                    );
-                                  } finally {
-                                    setIsExportingQuote(null);
-                                  }
-                                }}
-                                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 active:scale-[0.99] text-white text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-sm"
-                              >
-                                {isExportingQuote === 'pdf' ? (
-                                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                                ) : (
-                                  <FileText className="w-4 h-4 shrink-0" />
-                                )}
-                                <span>PDF</span>
-                              </button>
-
+                            <div className="grid grid-cols-3 gap-2">
                               <button
                                 type="button"
                                 disabled={isExportingQuote !== null}
@@ -1828,50 +1696,123 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                     setIsExportingQuote(null);
                                   }
                                 }}
-                                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 active:scale-[0.99] text-white text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-sm"
+                                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 active:scale-[0.99] text-white text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
                               >
                                 {isExportingQuote === 'whatsapp' ? (
                                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                                 ) : (
                                   <MessageCircle className="w-4 h-4 shrink-0" />
                                 )}
-                                <span>Enviar WhatsApp</span>
+                                <span>WhatsApp</span>
                               </button>
 
-                              {canSendToPos && onSendToPosCredit && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (grandCreditTotal <= 0) {
-                                      showToast(
-                                        'Ingresa un precio total al crédito válido antes de pasar a POS.',
-                                        'warning'
-                                      );
-                                      return;
-                                    }
+                              <button
+                                type="button"
+                                disabled={isExportingQuote !== null}
+                                onClick={async () => {
+                                  if (grandCreditTotal <= 0) {
+                                    showToast(
+                                      'Ingresa un precio total al crédito válido antes de generar la imagen.',
+                                      'warning'
+                                    );
+                                    return;
+                                  }
+                                  const payload: CreditQuoteSharePayload = {
+                                    product: selectedProduct,
+                                    storeSettings,
+                                    creditTotal: Number(grandCreditTotal.toFixed(2)),
+                                    downPayment: Number(safeDownPayment.toFixed(2)),
+                                    financedBalance: Number(financedBalance.toFixed(2)),
+                                    frequency: creditFrequency,
+                                    installments: safeInstallments,
+                                    installmentAmount: Number(quotaAmount.toFixed(2)),
+                                    ...(includeShipping && shippingChargeVal > 0
+                                      ? {
+                                          shippingCharge: Number(shippingChargeVal.toFixed(2)),
+                                          shippingApplyTo,
+                                        }
+                                      : {}),
+                                  };
+                                  setIsExportingQuote('image');
+                                  try {
                                     playSound('click');
-                                    onSendToPosCredit({
-                                      id: `pc_credit_${Date.now()}`,
-                                      product: selectedProduct,
-                                      creditTotal: Number(effectiveCreditTotal.toFixed(2)),
-                                      downPayment: Number(safeDownPayment.toFixed(2)),
-                                      frequency: creditFrequency,
-                                      installments: safeInstallments,
-                                      installmentAmount: Number(quotaAmount.toFixed(2)),
-                                      shippingEnabled: includeShipping && shippingChargeVal > 0,
-                                      shippingCost: Number(shippingCostVal.toFixed(2)),
-                                      shippingProfit: Number(shippingMarginVal.toFixed(2)),
-                                      shippingCharge: Number(shippingChargeVal.toFixed(2)),
-                                      shippingApplyTo,
-                                    });
-                                  }}
-                                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-sm sm:ml-auto"
-                                >
-                                  <Receipt className="w-4 h-4 text-emerald-400 shrink-0" />
-                                  <span>Ir a POS y Facturar al Crédito</span>
-                                  <ArrowRight className="w-4 h-4 shrink-0" />
-                                </button>
-                              )}
+                                    await downloadCreditQuoteImage(payload);
+                                    showToast(
+                                      'Imagen de cotización con foto del artículo descargada.',
+                                      'success'
+                                    );
+                                  } catch {
+                                    showToast(
+                                      'No se pudo generar la imagen de cotización.',
+                                      'error'
+                                    );
+                                  } finally {
+                                    setIsExportingQuote(null);
+                                  }
+                                }}
+                                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 active:scale-[0.99] text-slate-800 text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+                              >
+                                {isExportingQuote === 'image' ? (
+                                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                                ) : (
+                                  <ImageIcon className="w-4 h-4 shrink-0 text-slate-600" />
+                                )}
+                                <span>Imagen</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isExportingQuote !== null}
+                                onClick={async () => {
+                                  if (grandCreditTotal <= 0) {
+                                    showToast(
+                                      'Ingresa un precio total al crédito válido antes de generar el PDF.',
+                                      'warning'
+                                    );
+                                    return;
+                                  }
+                                  const payload: CreditQuoteSharePayload = {
+                                    product: selectedProduct,
+                                    storeSettings,
+                                    creditTotal: Number(grandCreditTotal.toFixed(2)),
+                                    downPayment: Number(safeDownPayment.toFixed(2)),
+                                    financedBalance: Number(financedBalance.toFixed(2)),
+                                    frequency: creditFrequency,
+                                    installments: safeInstallments,
+                                    installmentAmount: Number(quotaAmount.toFixed(2)),
+                                    ...(includeShipping && shippingChargeVal > 0
+                                      ? {
+                                          shippingCharge: Number(shippingChargeVal.toFixed(2)),
+                                          shippingApplyTo,
+                                        }
+                                      : {}),
+                                  };
+                                  setIsExportingQuote('pdf');
+                                  try {
+                                    playSound('click');
+                                    await downloadCreditQuotePdf(payload);
+                                    showToast(
+                                      'Cotización en PDF generada y descargada con éxito.',
+                                      'success'
+                                    );
+                                  } catch {
+                                    showToast(
+                                      'No se pudo generar la cotización en PDF.',
+                                      'error'
+                                    );
+                                  } finally {
+                                    setIsExportingQuote(null);
+                                  }
+                                }}
+                                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 active:scale-[0.99] text-slate-800 text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+                              >
+                                {isExportingQuote === 'pdf' ? (
+                                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                                ) : (
+                                  <FileText className="w-4 h-4 shrink-0 text-slate-600" />
+                                )}
+                                <span>PDF</span>
+                              </button>
                             </div>
                           </div>
                         </div>
