@@ -3224,11 +3224,12 @@ export function buildCreditStatementHtml(
       <div class="dashed-line"></div>
       <div style="font-weight:800;font-size:11px;margin-bottom:6px;">HISTORIAL DETALLADO DE ABONOS:</div>
       ${
-        (sale.creditPayments || []).length === 0
+        (sale.creditPayments || []).length === 0 && !sale.creditSettlement
           ? `<div style="font-size:10.5px;color:#64748b;font-style:italic;">Sin abonos registrados aún en esta cuenta.</div>`
           : (() => {
-              let runningBalance = Number(sale.total) || 0;
-              return (sale.creditPayments || [])
+              let runningBalance =
+                Number(sale.creditSettlement?.originalCreditTotal ?? sale.total) || 0;
+              const paymentBlocks = (sale.creditPayments || [])
                 .map((cp, idx) => {
                   const amt = Number(cp.amount) || 0;
                   runningBalance = Math.max(0, runningBalance - amt);
@@ -3247,13 +3248,43 @@ export function buildCreditStatementHtml(
                   `;
                 })
                 .join('');
+              const settlementBlock =
+                sale.creditSettlement && sale.creditSettlement.discountAmount > 0
+                  ? `
+                    <div style="font-size:${isThermal ? '10px' : '11px'};border:1px solid #99f6e4;border-radius:6px;padding:6px 8px;margin-bottom:5px;background:#f0fdfa;">
+                      <div style="display:flex;justify-content:space-between;font-weight:bold;color:#0f766e;">
+                        <span>Finiquito${sale.creditSettlement.paidWithin3Months ? ' (Pago 3 meses)' : ''} • ${sale.creditSettlement.settledDate}</span>
+                        <span>- ${formatCurrencyL(sale.creditSettlement.discountAmount)}</span>
+                      </div>
+                      <div style="display:flex;justify-content:space-between;color:#115e59;margin-top:2px;">
+                        <span>Descuento aplicado por: ${sale.creditSettlement.settledBy || 'Administración'}</span>
+                        <span>Queda: <strong>${formatCurrencyL(0)}</strong></span>
+                      </div>
+                      ${sale.creditSettlement.notes ? `<div style="color:#0f766e;margin-top:2px;font-style:italic;">Nota: ${sale.creditSettlement.notes}</div>` : ''}
+                    </div>
+                  `
+                  : '';
+              return paymentBlocks + settlementBlock;
             })()
       }
       <div class="dashed-line"></div>
       <div style="font-size:${isThermal ? '11.5px' : '13px'};">
-        <div style="display:flex;justify-content:space-between;margin:3px 0;"><span>Total Factura Original:</span><strong>${formatCurrencyL(sale.total)}</strong></div>
+        ${
+          sale.creditSettlement && sale.creditSettlement.discountAmount > 0
+            ? `
+              <div style="display:flex;justify-content:space-between;margin:3px 0;"><span>Total Crédito Original:</span><strong>${formatCurrencyL(sale.creditSettlement.originalCreditTotal)}</strong></div>
+              <div style="display:flex;justify-content:space-between;margin:3px 0;color:#0f766e;"><span>Descuento Finiquito${sale.creditSettlement.paidWithin3Months ? ' (Pago 3 meses)' : ''}:</span><strong>- ${formatCurrencyL(sale.creditSettlement.discountAmount)}</strong></div>
+              <div style="display:flex;justify-content:space-between;margin:3px 0;"><span>Total Final con Descuento:</span><strong>${formatCurrencyL(sale.total)}</strong></div>
+            `
+            : `<div style="display:flex;justify-content:space-between;margin:3px 0;"><span>Total Factura Original:</span><strong>${formatCurrencyL(sale.total)}</strong></div>`
+        }
         <div style="display:flex;justify-content:space-between;margin:3px 0;color:#047857;"><span>Total Abonado:</span><strong>${formatCurrencyL(paid)}</strong></div>
-        <div style="display:flex;justify-content:space-between;margin:5px 0;font-size:${isThermal ? '13px' : '15px'};font-weight:900;color:#b45309;"><span>SALDO PENDIENTE:</span><span>${formatCurrencyL(bal)}</span></div>
+        <div style="display:flex;justify-content:space-between;margin:5px 0;font-size:${isThermal ? '13px' : '15px'};font-weight:900;color:${bal <= 0.01 ? '#047857' : '#b45309'};"><span>SALDO PENDIENTE:</span><span>${formatCurrencyL(bal)}</span></div>
+        ${
+          sale.creditSettlement
+            ? `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:${isThermal ? '10px' : '11px'};font-weight:bold;text-align:center;">✓ ${sale.creditSettlement.paidWithin3Months ? 'CRÉDITO FINIQUITADO POR PAGO EN 3 MESES' : 'CRÉDITO FINIQUITADO'} (${sale.creditSettlement.settledDate})</div>`
+            : ''
+        }
       </div>
     </div>
   `;
@@ -3270,6 +3301,7 @@ export async function downloadCreditStatementPdf(
       ? Number(sale.balanceDue)
       : Math.max(0, Number(sale.total) - Number(sale.amountPaid || 0));
   const paid = Number(sale.amountPaid) || 0;
+  const settlement = sale.creditSettlement;
 
   let y = drawExecutivePdfHeader(doc, {
     storeSettings,
@@ -3279,7 +3311,15 @@ export async function downloadCreditStatementPdf(
     accentRgb: [180, 83, 9],
     statusBadge:
       bal <= 0.01
-        ? { text: 'CRÉDITO PAGADO', bgRgb: [209, 250, 229], textRgb: [4, 120, 87] }
+        ? {
+            text: settlement?.paidWithin3Months
+              ? 'FINIQUITADO (3 MESES)'
+              : settlement
+              ? 'CRÉDITO FINIQUITADO'
+              : 'CRÉDITO PAGADO',
+            bgRgb: [209, 250, 229],
+            textRgb: [4, 120, 87],
+          }
         : { text: 'SALDO PENDIENTE', bgRgb: [254, 243, 199], textRgb: [180, 83, 9] },
   });
 
@@ -3291,9 +3331,12 @@ export async function downloadCreditStatementPdf(
       valueRgb: [15, 23, 42],
     },
     {
-      label: 'Monto Original',
+      label: settlement && settlement.discountAmount > 0 ? 'Total Final' : 'Monto Original',
       value: formatCurrencyL(sale.total),
-      subtext: `${sale.totalItems} unidades adquiridas`,
+      subtext:
+        settlement && settlement.discountAmount > 0
+          ? `Orig: ${formatCurrencyL(settlement.originalCreditTotal)} · Desc: -${formatCurrencyL(settlement.discountAmount)}`
+          : `${sale.totalItems} unidades adquiridas`,
       valueRgb: [51, 65, 85],
     },
     {
@@ -3305,7 +3348,11 @@ export async function downloadCreditStatementPdf(
     {
       label: 'Saldo por Pagar',
       value: formatCurrencyL(bal),
-      subtext: sale.creditDueDate ? `Vence: ${sale.creditDueDate}` : 'Por cobrar',
+      subtext: settlement
+        ? `Finiquitado: ${settlement.settledDate}`
+        : sale.creditDueDate
+        ? `Vence: ${sale.creditDueDate}`
+        : 'Por cobrar',
       valueRgb: bal > 0 ? [180, 83, 9] : [4, 120, 87],
     },
   ]);
@@ -3328,19 +3375,31 @@ export async function downloadCreditStatementPdf(
 
   y = (doc as any).lastAutoTable.finalY + 7;
 
+  const paymentRows =
+    (sale.creditPayments || []).length === 0
+      ? [['-', 'Sin abonos registrados a la fecha', '-', '-', 'L. 0.00']]
+      : (sale.creditPayments || []).map((cp) => [
+          cp.date,
+          getPaymentMethodLabel(cp.paymentMethod),
+          cp.receivedBy || 'Caja',
+          cp.notes || '-',
+          formatCurrencyL(cp.amount),
+        ]);
+
+  if (settlement && settlement.discountAmount > 0) {
+    paymentRows.push([
+      settlement.settledDate,
+      settlement.paidWithin3Months ? 'Descuento Pago 3 Meses' : 'Descuento Finiquito',
+      settlement.settledBy || 'Administración',
+      settlement.notes || 'Saldo restante aplicado como descuento por finiquito',
+      `- ${formatCurrencyL(settlement.discountAmount)}`,
+    ]);
+  }
+
   autoTable(doc, {
     startY: y,
     head: [['Fecha y Hora de Abono', 'Método de Pago', 'Recibido por', 'Observación', 'Monto Abonado']],
-    body:
-      (sale.creditPayments || []).length === 0
-        ? [['-', 'Sin abonos registrados a la fecha', '-', '-', 'L. 0.00']]
-        : (sale.creditPayments || []).map((cp) => [
-            cp.date,
-            getPaymentMethodLabel(cp.paymentMethod),
-            cp.receivedBy || 'Caja',
-            cp.notes || '-',
-            formatCurrencyL(cp.amount),
-          ]),
+    body: paymentRows,
     theme: 'grid',
     headStyles: { fillColor: [4, 120, 87], textColor: 255, fontSize: 8.5 },
     bodyStyles: { fontSize: 8.5 },

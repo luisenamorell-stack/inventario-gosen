@@ -5365,6 +5365,31 @@ function parseSaleDocsFromSnapshot(snapshot: any, slug: string): SaleRecord[] {
         data.creditContract && typeof data.creditContract === 'object'
           ? data.creditContract
           : undefined,
+      creditSettlement:
+        data.creditSettlement && typeof data.creditSettlement === 'object'
+          ? {
+              settledAt: Number(data.creditSettlement.settledAt) || Date.now(),
+              settledDate: String(data.creditSettlement.settledDate || ''),
+              settledBy: String(data.creditSettlement.settledBy || 'Administrador'),
+              settledByRole:
+                data.creditSettlement.settledByRole === 'admin' ||
+                data.creditSettlement.settledByRole === 'collaborator'
+                  ? data.creditSettlement.settledByRole
+                  : undefined,
+              paidWithin3Months: Boolean(data.creditSettlement.paidWithin3Months),
+              daysElapsed:
+                data.creditSettlement.daysElapsed !== undefined
+                  ? Number(data.creditSettlement.daysElapsed)
+                  : undefined,
+              originalCreditTotal: Number(data.creditSettlement.originalCreditTotal) || 0,
+              finalPayoffAmount: Number(data.creditSettlement.finalPayoffAmount) || 0,
+              discountAmount: Number(data.creditSettlement.discountAmount) || 0,
+              totalCollectedFinal: Number(data.creditSettlement.totalCollectedFinal) || 0,
+              notes: data.creditSettlement.notes
+                ? String(data.creditSettlement.notes).trim()
+                : undefined,
+            }
+          : undefined,
       ...(data.isHistoricalPreApp ? { isHistoricalPreApp: true } : {}),
       ...(data.skipInventoryDeduction ? { skipInventoryDeduction: true } : {}),
       ...(data.isCreditPricingPending ? { isCreditPricingPending: true } : {}),
@@ -5919,6 +5944,7 @@ export async function recordSaleInFirestore(
     creditDueDate: String(saleData.creditDueDate || '').trim().slice(0, 50),
     creditPayments: Array.isArray(saleData.creditPayments) ? saleData.creditPayments : [],
     creditContract: saleData.creditContract ? saleData.creditContract : undefined,
+    creditSettlement: saleData.creditSettlement ? saleData.creditSettlement : undefined,
     isHistoricalPreApp: saleData.isHistoricalPreApp ? true : undefined,
     skipInventoryDeduction:
       saleData.skipInventoryDeduction || saleData.isHistoricalPreApp ? true : undefined,
@@ -6282,6 +6308,7 @@ export async function updateSaleInFirestore(
       name: String(it.name || '').trim(),
       category: String(it.category || 'General').trim(),
       size: String(it.size || '').trim(),
+      ...(it.selectedColor ? { selectedColor: String(it.selectedColor).trim().slice(0, 120) } : {}),
       originalPrice: it.originalPrice !== undefined ? Number(it.originalPrice) : Number(it.price) || 0,
       cashPrice: it.cashPrice !== undefined ? Number(it.cashPrice) : undefined,
       creditPrice: it.creditPrice !== undefined ? Number(it.creditPrice) : undefined,
@@ -6362,6 +6389,10 @@ export async function updateSaleInFirestore(
       updatedSale.creditContract !== undefined
         ? updatedSale.creditContract
         : originalSale.creditContract,
+    creditSettlement:
+      updatedSale.creditSettlement !== undefined
+        ? updatedSale.creditSettlement
+        : originalSale.creditSettlement,
     isHistoricalPreApp:
       updatedSale.isHistoricalPreApp ?? originalSale.isHistoricalPreApp ? true : undefined,
     skipInventoryDeduction:

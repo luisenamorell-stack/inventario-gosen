@@ -576,6 +576,20 @@ export interface SaleWarrantyInfo {
   serialOrModelNotes?: string;
 }
 
+export interface CreditSettlementInfo {
+  settledAt: number;
+  settledDate: string;
+  settledBy: string;
+  settledByRole?: UserRole;
+  paidWithin3Months: boolean;
+  daysElapsed?: number;
+  originalCreditTotal: number;
+  finalPayoffAmount: number;
+  discountAmount: number;
+  totalCollectedFinal: number;
+  notes?: string;
+}
+
 export interface SaleRecord {
   id: string;
   companyId?: string;
@@ -602,6 +616,7 @@ export interface SaleRecord {
   creditDueDate?: string;
   creditPayments?: CreditPaymentAbone[];
   creditContract?: CreditContractData;
+  creditSettlement?: CreditSettlementInfo;
   isHistoricalPreApp?: boolean;
   skipInventoryDeduction?: boolean;
   isCreditPricingPending?: boolean;
