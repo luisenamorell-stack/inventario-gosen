@@ -196,11 +196,19 @@ import {
   setAuthToken,
   fetchPublicCatalogFast,
   fetchSyncStateFromCloud,
+  getLocalCloudSyncStamps,
+  setLocalCloudSyncStamps,
   fetchInventoryDeltaFromCloud,
+  fetchSalesDeltaFromCloud,
+  fetchPOSFinanceFromCloudRest,
+  fetchStoreWarehousesFromCloudRest,
+  fetchStoreSettingsFromCloudRest,
   flushPendingInventoryToFirestore,
+  flushPendingSalesToFirestore,
   HASHED_PASSWORD_MASK,
   isMaskedOrHashedPassword,
 } from './firebase/firestoreService';
+import { ensureFirestoreNetworkOnline } from './firebase/config';
 import { applyColorStockDelta } from './utils/productColorUtils';
 import {
   Database,
@@ -1801,58 +1809,213 @@ export const App: React.FC = () => {
       }
     };
 
-    const syncCloudInventoryDelta = async (forceDeltaWindowMs?: number) => {
+    const syncAllCloudScopesDelta = async (forceCheckRecent = false) => {
       if (!isMounted || cloudDeltaInFlight) return;
       cloudDeltaInFlight = true;
       try {
         const meta = await fetchSyncStateFromCloud(activeCompanyId);
         if (!isMounted || !meta) return;
-        const remoteTs = Number(meta.updatedAt || 0);
-        if (remoteTs <= 0) return;
 
-        // First observation: seed baseline timestamp, or pull recent window if explicitly waking up on mobile
-        if (lastCloudInventoryTsRef.current === 0 && !forceDeltaWindowMs) {
-          lastCloudInventoryTsRef.current = remoteTs;
-          return;
+        const localStamps = getLocalCloudSyncStamps(activeCompanyId);
+        const nowMs = Date.now();
+        const remoteInvTs = Number(meta.inventoryUpdatedAt || meta.updatedAt || 0);
+        const remoteSalesTs = Number(meta.salesUpdatedAt || 0);
+        const remoteFinanceTs = Number(meta.posFinanceUpdatedAt || 0);
+        const remotePurchasesTs = Number(meta.purchasesUpdatedAt || 0);
+        const remoteSuppliersTs = Number(meta.suppliersUpdatedAt || 0);
+        const remoteWarehousesTs = Number(meta.warehousesUpdatedAt || 0);
+        const remoteSettingsTs = Number(meta.settingsUpdatedAt || 0);
+        const remoteUsersTs = Number(meta.usersUpdatedAt || 0);
+
+        const localInvTs = Math.max(
+          Number(localStamps.inventoryUpdatedAt || 0),
+          lastCloudInventoryTsRef.current
+        );
+        const localSalesTs = Number(localStamps.salesUpdatedAt || 0);
+        const localFinanceTs = Number(localStamps.posFinanceUpdatedAt || 0);
+        const localPurchasesTs = Number(localStamps.purchasesUpdatedAt || 0);
+        const localSuppliersTs = Number(localStamps.suppliersUpdatedAt || 0);
+        const localWarehousesTs = Number(localStamps.warehousesUpdatedAt || 0);
+        const localSettingsTs = Number(localStamps.settingsUpdatedAt || 0);
+        const localUsersTs = Number(localStamps.usersUpdatedAt || 0);
+
+        const tasks: Promise<void>[] = [];
+        const stampPatch: Record<string, number> = {};
+        let anyUpdated = false;
+
+        // 1. Inventory delta (PC <-> Mobile instant product & stock sync)
+        if ((remoteInvTs > 0 && remoteInvTs > localInvTs) || forceCheckRecent) {
+          tasks.push(
+            (async () => {
+              const sinceTs =
+                localInvTs > 0
+                  ? Math.max(1, localInvTs - 20_000)
+                  : nowMs - 24 * 60 * 60 * 1000;
+              const delta = await fetchInventoryDeltaFromCloud(sinceTs, activeCompanyId);
+              if (!isMounted) return;
+              const effectiveInvTs = Math.max(remoteInvTs, localInvTs, nowMs);
+              lastCloudInventoryTsRef.current = effectiveInvTs;
+              stampPatch.inventoryUpdatedAt = effectiveInvTs;
+              if (!delta) return;
+              if (delta.needsFullRefresh) {
+                const full = await fetchInventorySmart(true, activeCompanyId);
+                if (isMounted && full.items.length > 0) {
+                  setInventory(full.items);
+                  anyUpdated = true;
+                }
+                return;
+              }
+              const delSet = new Set<string>();
+              if (meta.lastDeletedCode && (meta.lastDeletedAt || 0) >= sinceTs) {
+                delSet.add(meta.lastDeletedCode.trim().toLowerCase());
+              }
+              if (delta.items.length > 0 || delSet.size > 0) {
+                setInventory((prev) => {
+                  const merged = mergeInventoryUnion(prev, delta.items, delSet);
+                  setCachedInventory(merged, effectiveInvTs, activeCompanyId);
+                  return merged;
+                });
+                anyUpdated = true;
+              }
+            })()
+          );
         }
 
-        if (remoteTs <= lastCloudInventoryTsRef.current && !forceDeltaWindowMs) {
-          return;
+        // 2. Sales, Credits, Abonos & Finiquitos delta (PC <-> Mobile instant sync)
+        if ((remoteSalesTs > 0 && remoteSalesTs > localSalesTs) || forceCheckRecent) {
+          tasks.push(
+            (async () => {
+              const sinceTs =
+                localSalesTs > 0
+                  ? Math.max(1, localSalesTs - 20_000)
+                  : nowMs - 24 * 60 * 60 * 1000;
+              const delta = await fetchSalesDeltaFromCloud(sinceTs, activeCompanyId);
+              if (!isMounted) return;
+              const effectiveSalesTs = Math.max(remoteSalesTs, localSalesTs, nowMs);
+              stampPatch.salesUpdatedAt = effectiveSalesTs;
+              if (!delta) return;
+              if (delta.needsFullRefresh) {
+                const fullSales = await fetchSalesOnce(true, activeCompanyId);
+                if (isMounted && fullSales.length > 0) {
+                  setSales(fullSales);
+                  anyUpdated = true;
+                }
+                return;
+              }
+              const delSalesSet = new Set<string>();
+              if (meta.lastDeletedSaleId && (meta.lastDeletedSaleAt || 0) >= sinceTs) {
+                delSalesSet.add(meta.lastDeletedSaleId.trim());
+              }
+              if (delta.sales.length > 0 || delSalesSet.size > 0) {
+                setSales((prev) => {
+                  const merged = mergeSalesUnion(prev, delta.sales, delSalesSet);
+                  setCachedSales(merged, activeCompanyId);
+                  return merged;
+                });
+                anyUpdated = true;
+              }
+            })()
+          );
         }
 
-        const sinceTs =
-          lastCloudInventoryTsRef.current > 0
-            ? lastCloudInventoryTsRef.current - 15_000
-            : Date.now() - (forceDeltaWindowMs || 15 * 60 * 1000);
+        // 3. POS Finance (Caja, Gastos, Cobradores, Cotizaciones, Lealtad — 1-read REST GET)
+        if ((remoteFinanceTs > 0 && remoteFinanceTs > localFinanceTs) || forceCheckRecent) {
+          tasks.push(
+            (async () => {
+              const freshFinance = await fetchPOSFinanceFromCloudRest(activeCompanyId);
+              if (!isMounted) return;
+              stampPatch.posFinanceUpdatedAt = Math.max(remoteFinanceTs, localFinanceTs, nowMs);
+              if (freshFinance) {
+                setPosFinanceData((prev) =>
+                  mergePOSFinanceObjects(activeCompanyId, prev, freshFinance)
+                );
+                anyUpdated = true;
+              }
+            })()
+          );
+        }
 
-        const delta = await fetchInventoryDeltaFromCloud(sinceTs, activeCompanyId);
-        if (!isMounted) return;
-        lastCloudInventoryTsRef.current = Math.max(lastCloudInventoryTsRef.current, remoteTs);
+        // 4. Warehouses / Bodegas (1-read REST GET)
+        if (remoteWarehousesTs > 0 && remoteWarehousesTs > localWarehousesTs) {
+          tasks.push(
+            (async () => {
+              const freshWh = await fetchStoreWarehousesFromCloudRest(activeCompanyId);
+              if (!isMounted) return;
+              stampPatch.warehousesUpdatedAt = Math.max(remoteWarehousesTs, localWarehousesTs, nowMs);
+              if (freshWh) {
+                setWarehousesData(freshWh);
+                anyUpdated = true;
+              }
+            })()
+          );
+        }
 
-        if (!delta) return;
-        if (delta.needsFullRefresh) {
-          const full = await fetchInventorySmart(true, activeCompanyId);
-          if (isMounted && full.items.length > 0) {
-            setInventory(full.items);
-            setIsFirebaseConnected(true);
-            setLastSyncTime(new Date());
+        // 5. Store Settings (1-read REST GET)
+        if (remoteSettingsTs > 0 && remoteSettingsTs > localSettingsTs) {
+          tasks.push(
+            (async () => {
+              const freshSet = await fetchStoreSettingsFromCloudRest(activeCompanyId);
+              if (!isMounted) return;
+              stampPatch.settingsUpdatedAt = Math.max(remoteSettingsTs, localSettingsTs, nowMs);
+              if (freshSet) {
+                setStoreSettings((prev) => {
+                  const nextSettings = { ...prev, ...freshSet };
+                  setCachedStoreSettings(nextSettings, activeCompanyId);
+                  return nextSettings;
+                });
+                anyUpdated = true;
+              }
+            })()
+          );
+        }
+
+        // 6. Purchases, Suppliers & Users (only pulled when their remote stamp actually advanced)
+        if (remotePurchasesTs > 0 && remotePurchasesTs > localPurchasesTs) {
+          tasks.push(
+            (async () => {
+              const freshPurchases = await fetchPurchasesOnce(true, activeCompanyId);
+              if (!isMounted) return;
+              stampPatch.purchasesUpdatedAt = Math.max(remotePurchasesTs, localPurchasesTs, nowMs);
+              setPurchases(freshPurchases);
+              anyUpdated = true;
+            })()
+          );
+        }
+        if (remoteSuppliersTs > 0 && remoteSuppliersTs > localSuppliersTs) {
+          tasks.push(
+            (async () => {
+              const freshSuppliers = await fetchSuppliersOnce(true, activeCompanyId);
+              if (!isMounted) return;
+              stampPatch.suppliersUpdatedAt = Math.max(remoteSuppliersTs, localSuppliersTs, nowMs);
+              setSuppliers(freshSuppliers);
+              anyUpdated = true;
+            })()
+          );
+        }
+        if (remoteUsersTs > 0 && remoteUsersTs > localUsersTs) {
+          tasks.push(
+            (async () => {
+              const freshUsers = await fetchUsersOnce(true, activeCompanyId);
+              if (!isMounted) return;
+              stampPatch.usersUpdatedAt = Math.max(remoteUsersTs, localUsersTs, nowMs);
+              setUsers(freshUsers);
+              anyUpdated = true;
+            })()
+          );
+        }
+
+        if (tasks.length > 0) {
+          await Promise.allSettled(tasks);
+          if (isMounted) {
+            if (Object.keys(stampPatch).length > 0) {
+              stampPatch.updatedAt = Math.max(meta.updatedAt || 0, nowMs);
+              setLocalCloudSyncStamps(stampPatch, activeCompanyId);
+            }
+            if (anyUpdated) {
+              setIsFirebaseConnected(true);
+              setLastSyncTime(new Date());
+            }
           }
-          return;
-        }
-
-        const delSet = new Set<string>();
-        if (meta.lastDeletedCode && (meta.lastDeletedAt || 0) >= sinceTs) {
-          delSet.add(meta.lastDeletedCode.trim().toLowerCase());
-        }
-
-        if (delta.items.length > 0 || delSet.size > 0) {
-          setInventory((prev) => {
-            const merged = mergeInventoryUnion(prev, delta.items, delSet);
-            setCachedInventory(merged, remoteTs, activeCompanyId);
-            return merged;
-          });
-          setIsFirebaseConnected(true);
-          setLastSyncTime(new Date());
         }
       } catch {
       } finally {
@@ -1871,11 +2034,11 @@ export const App: React.FC = () => {
           }
         }
       } catch {}
-      // Always also verify lightweight Firestore REST sync_state (essential for Android / Vercel where /api/cloud-sync is unavailable)
-      await syncCloudInventoryDelta(force ? 10 * 60 * 1000 : undefined);
+      // Always also verify 1-read Firestore REST multi-scope sync_state (guarantees Mobile <-> PC sync even across separate servers/PWAs)
+      await syncAllCloudScopesDelta(force);
     };
 
-    // 1. Open instant SSE real-time push stream (sub-second sync between PC & Mobile)
+    // 1. Open instant SSE real-time push stream (sub-second sync between PC & Mobile on same server)
     const unsubscribeStream = subscribeToBackendSyncStream(activeCompanyId, (event) => {
       if (!isMounted) return;
       if (event.type === 'connected') {
@@ -1896,27 +2059,30 @@ export const App: React.FC = () => {
       }
     });
 
-    // 2. Immediate initial authoritative catch-up upon authentication (hub + Firestore REST delta baseline)
+    // 2. Immediate initial authoritative catch-up upon authentication (hub + Firestore REST multi-scope delta)
+    ensureFirestoreNetworkOnline().catch(() => {});
     applyAuthoritativeSnapshot();
-    syncCloudInventoryDelta(10 * 60 * 1000);
+    syncAllCloudScopesDelta(true);
 
-    // 3. Lightweight fallback heartbeat every 20s (guards against silent Android cellular NAT drops & Vercel static hosting)
+    // 3. Lightweight 1-read heartbeat every 12s while visible (guarantees Mobile <-> PC sync across networks & Cloud Run instances)
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         checkHubUpdates(false);
       }
-    }, 20000);
+    }, 12000);
 
-    // 4. Instant wake-up sync when returning to the app on Android / switching tabs / bfcache pageshow / reconnecting internet
+    // 4. Instant wake-up sync when returning to the app on Mobile / switching tabs / bfcache pageshow / reconnecting internet
     const triggerMobileResumeSync = () => {
       lastVisibilityCheckRef.current = Date.now();
+      ensureFirestoreNetworkOnline().catch(() => {});
       Promise.allSettled([
         flushPendingHubQueue(),
         flushPendingInventoryToFirestore(activeCompanyId),
+        flushPendingSalesToFirestore(activeCompanyId),
       ])
         .then(() => {
           applyAuthoritativeSnapshot();
-          syncCloudInventoryDelta(15 * 60 * 1000);
+          syncAllCloudScopesDelta(true);
         })
         .catch(() => {});
     };
@@ -1935,7 +2101,12 @@ export const App: React.FC = () => {
       const now = Date.now();
       if (now - lastVisibilityCheckRef.current > 1500) {
         lastVisibilityCheckRef.current = now;
-        flushPendingHubQueue()
+        ensureFirestoreNetworkOnline().catch(() => {});
+        Promise.allSettled([
+          flushPendingHubQueue(),
+          flushPendingInventoryToFirestore(activeCompanyId),
+          flushPendingSalesToFirestore(activeCompanyId),
+        ])
           .then(() => checkHubUpdates(true))
           .catch(() => {});
       }
@@ -2065,11 +2236,20 @@ export const App: React.FC = () => {
     }
   }, [userSession, users, posFinanceData]);
 
-  // Manual Cloud Sync Button Handler (Full Firestore <-> Hub Bidirectional Reconciliation)
+  // Manual Cloud Sync Button Handler (Full Mobile <-> PC Bidirectional Cloud Reconciliation)
   const handleManualSync = useCallback(async () => {
     if (isSyncing) return;
     setIsSyncing(true);
     try {
+      // Step 0: Wake up Firestore network transport & push any pending local mobile/PC writes UP to the cloud first
+      resetFirestoreQuotaState();
+      await ensureFirestoreNetworkOnline().catch(() => {});
+      await Promise.allSettled([
+        flushPendingHubQueue(),
+        flushPendingInventoryToFirestore(activeCompanyId),
+        flushPendingSalesToFirestore(activeCompanyId),
+      ]);
+
       // Step 1: Force full server-side Firestore reconciliation FIRST so tombstones & updateTimeMs are exact
       const reconciledSnap = await fetchAuthoritativeHubSnapshot(
         activeCompanyId,
@@ -2077,15 +2257,18 @@ export const App: React.FC = () => {
         true
       ).catch(() => null);
 
-      // Step 2: Refresh all Firestore collections in parallel
+      // Step 2: Refresh all Firestore collections directly from server + REST (bypassing stale mobile cache)
       const [
         invResult,
         settings,
+        restSettings,
         freshWarehouses,
+        restWarehouses,
         freshSuppliers,
         freshPurchases,
         freshSales,
         freshPosFinance,
+        restPosFinance,
         freshAudit,
         freshUsers,
         freshRestaurant,
@@ -2093,11 +2276,14 @@ export const App: React.FC = () => {
       ] = await Promise.all([
         fetchInventorySmart(true, activeCompanyId),
         fetchStoreSettingsOnce(activeCompanyId),
+        fetchStoreSettingsFromCloudRest(activeCompanyId),
         fetchStoreWarehousesOnce(activeCompanyId),
+        fetchStoreWarehousesFromCloudRest(activeCompanyId),
         fetchSuppliersOnce(true, activeCompanyId),
         fetchPurchasesOnce(true, activeCompanyId),
         fetchSalesOnce(true, activeCompanyId),
         fetchPOSFinanceDataOnce(activeCompanyId),
+        fetchPOSFinanceFromCloudRest(activeCompanyId),
         fetchAuditHistoryOnce(true, activeCompanyId),
         fetchUsersOnce(true, activeCompanyId),
         fetchRestaurantDataOnce(activeCompanyId),
@@ -2149,12 +2335,17 @@ export const App: React.FC = () => {
             );
       const mergedSales =
         reconciledSnap?.hydratedFromCloud && Array.isArray(reconciledSnap.sales)
-          ? reconciledSnap.sales
+          ? mergeSalesUnion(reconciledSnap.sales, freshSales || [], delSalesSet)
           : mergeSalesUnion(reconciledSnap?.sales || [], freshSales || [], delSalesSet);
-      const mergedFinance = mergePOSFinanceObjects(
+      const mergedFinanceBase = mergePOSFinanceObjects(
         activeCompanyId,
         reconciledSnap?.posFinance || null,
         freshPosFinance
+      );
+      const mergedFinance = mergePOSFinanceObjects(
+        activeCompanyId,
+        mergedFinanceBase,
+        restPosFinance
       );
       const mergedAudit =
         reconciledSnap?.hydratedFromCloud && Array.isArray(reconciledSnap.auditHistory)
@@ -2169,17 +2360,41 @@ export const App: React.FC = () => {
           ? reconciledSnap.suppliers
           : mergeSuppliersUnion(reconciledSnap?.suppliers || [], freshSuppliers || [], delSuppliersSet);
 
+      const mergedSettings = restSettings ? { ...settings, ...restSettings } : settings;
+      const mergedWarehouses =
+        restWarehouses && (restWarehouses.updatedAt || 0) >= (freshWarehouses.updatedAt || 0)
+          ? restWarehouses
+          : freshWarehouses;
+
       setInventory(mergedInv);
-      setStoreSettings(settings);
-      setWarehousesData(freshWarehouses);
+      setStoreSettings(mergedSettings);
+      setCachedStoreSettings(mergedSettings, activeCompanyId);
+      setWarehousesData(mergedWarehouses);
       setSuppliers(mergedSuppliers);
       setPurchases(mergedPurchases);
       setSales(mergedSales);
+      setCachedSales(mergedSales, activeCompanyId);
       setPosFinanceData(mergedFinance);
       setAuditHistory(mergedAudit);
       setUsers(freshUsers);
       setRestaurantData(freshRestaurant);
       setRechargesData(freshRecharges);
+
+      const syncNow = Date.now();
+      setLocalCloudSyncStamps(
+        {
+          updatedAt: syncNow,
+          inventoryUpdatedAt: syncNow,
+          salesUpdatedAt: syncNow,
+          posFinanceUpdatedAt: syncNow,
+          purchasesUpdatedAt: syncNow,
+          suppliersUpdatedAt: syncNow,
+          warehousesUpdatedAt: syncNow,
+          settingsUpdatedAt: syncNow,
+          usersUpdatedAt: syncNow,
+        },
+        activeCompanyId
+      );
 
       if (activeTab === 'activity') {
         const freshLogs = await fetchActivityLogsOnce(activeCompanyId);
@@ -2198,7 +2413,7 @@ export const App: React.FC = () => {
         );
       } else {
         showToast(
-          `Sincronizado con la nube (${mergedInv.length} artículos, ${mergedSales.length} ventas)`,
+          `Sincronizado Móvil ↔ PC (${mergedInv.length} artículos, ${mergedSales.length} ventas)`,
           'success'
         );
       }

@@ -1938,36 +1938,169 @@ export async function flushPendingInventoryToFirestore(
   return pushedCount;
 }
 
+export type CloudSyncScope =
+  | 'inventory'
+  | 'sales'
+  | 'posFinance'
+  | 'purchases'
+  | 'suppliers'
+  | 'warehouses'
+  | 'settings'
+  | 'users'
+  | 'restaurant'
+  | 'recharges';
+
+export interface CloudSyncStateMeta {
+  updatedAt: number;
+  inventoryUpdatedAt?: number;
+  salesUpdatedAt?: number;
+  posFinanceUpdatedAt?: number;
+  purchasesUpdatedAt?: number;
+  suppliersUpdatedAt?: number;
+  warehousesUpdatedAt?: number;
+  settingsUpdatedAt?: number;
+  usersUpdatedAt?: number;
+  restaurantUpdatedAt?: number;
+  rechargesUpdatedAt?: number;
+  lastDeletedCode?: string;
+  lastDeletedAt?: number;
+  lastDeletedSaleId?: string;
+  lastDeletedSaleAt?: number;
+}
+
+const CLOUD_SYNC_STAMPS_STORAGE_PREFIX = 'stockmaster_cloud_sync_stamps_v2_';
+
+export function getLocalCloudSyncStamps(companyId = getActiveCompanyId()): CloudSyncStateMeta {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const fallbackInvTs = (() => {
+    try {
+      return Number(localStorage.getItem(getScopedCacheKey(BASE_CACHE_KEYS.INVENTORY_TS, slug)) || 0);
+    } catch {
+      return 0;
+    }
+  })();
+  try {
+    const raw = localStorage.getItem(`${CLOUD_SYNC_STAMPS_STORAGE_PREFIX}${slug}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        updatedAt: Number(parsed.updatedAt) || fallbackInvTs,
+        inventoryUpdatedAt: Number(parsed.inventoryUpdatedAt) || fallbackInvTs,
+        salesUpdatedAt: Number(parsed.salesUpdatedAt) || 0,
+        posFinanceUpdatedAt: Number(parsed.posFinanceUpdatedAt) || 0,
+        purchasesUpdatedAt: Number(parsed.purchasesUpdatedAt) || 0,
+        suppliersUpdatedAt: Number(parsed.suppliersUpdatedAt) || 0,
+        warehousesUpdatedAt: Number(parsed.warehousesUpdatedAt) || 0,
+        settingsUpdatedAt: Number(parsed.settingsUpdatedAt) || 0,
+        usersUpdatedAt: Number(parsed.usersUpdatedAt) || 0,
+        restaurantUpdatedAt: Number(parsed.restaurantUpdatedAt) || 0,
+        rechargesUpdatedAt: Number(parsed.rechargesUpdatedAt) || 0,
+      };
+    }
+  } catch {}
+  return {
+    updatedAt: fallbackInvTs,
+    inventoryUpdatedAt: fallbackInvTs,
+    salesUpdatedAt: 0,
+    posFinanceUpdatedAt: 0,
+    purchasesUpdatedAt: 0,
+    suppliersUpdatedAt: 0,
+    warehousesUpdatedAt: 0,
+    settingsUpdatedAt: 0,
+    usersUpdatedAt: 0,
+    restaurantUpdatedAt: 0,
+    rechargesUpdatedAt: 0,
+  };
+}
+
+export function setLocalCloudSyncStamps(
+  patch: Partial<CloudSyncStateMeta>,
+  companyId = getActiveCompanyId()
+): CloudSyncStateMeta {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const prev = getLocalCloudSyncStamps(slug);
+  const next: CloudSyncStateMeta = {
+    updatedAt: Math.max(prev.updatedAt || 0, Number(patch.updatedAt) || 0),
+    inventoryUpdatedAt: Math.max(prev.inventoryUpdatedAt || 0, Number(patch.inventoryUpdatedAt) || 0),
+    salesUpdatedAt: Math.max(prev.salesUpdatedAt || 0, Number(patch.salesUpdatedAt) || 0),
+    posFinanceUpdatedAt: Math.max(prev.posFinanceUpdatedAt || 0, Number(patch.posFinanceUpdatedAt) || 0),
+    purchasesUpdatedAt: Math.max(prev.purchasesUpdatedAt || 0, Number(patch.purchasesUpdatedAt) || 0),
+    suppliersUpdatedAt: Math.max(prev.suppliersUpdatedAt || 0, Number(patch.suppliersUpdatedAt) || 0),
+    warehousesUpdatedAt: Math.max(prev.warehousesUpdatedAt || 0, Number(patch.warehousesUpdatedAt) || 0),
+    settingsUpdatedAt: Math.max(prev.settingsUpdatedAt || 0, Number(patch.settingsUpdatedAt) || 0),
+    usersUpdatedAt: Math.max(prev.usersUpdatedAt || 0, Number(patch.usersUpdatedAt) || 0),
+    restaurantUpdatedAt: Math.max(prev.restaurantUpdatedAt || 0, Number(patch.restaurantUpdatedAt) || 0),
+    rechargesUpdatedAt: Math.max(prev.rechargesUpdatedAt || 0, Number(patch.rechargesUpdatedAt) || 0),
+  };
+  try {
+    localStorage.setItem(`${CLOUD_SYNC_STAMPS_STORAGE_PREFIX}${slug}`, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+export async function touchCloudSyncStamp(
+  scopes: CloudSyncScope | CloudSyncScope[],
+  companyId = getActiveCompanyId(),
+  extra?: { deletedCode?: string; deletedSaleId?: string; batch?: WriteBatch }
+): Promise<number> {
+  const now = Date.now();
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const scopeList = Array.isArray(scopes) ? scopes : [scopes];
+  const syncRef = doc(db, 'settings', getSyncStateDocId(slug));
+
+  const stampPayload: Record<string, any> = {
+    storeName: `Sync ${slug}`,
+    updatedAt: now,
+  };
+  const localPatch: Partial<CloudSyncStateMeta> = { updatedAt: now };
+
+  for (const sc of scopeList) {
+    const fieldName = `${sc}UpdatedAt` as keyof CloudSyncStateMeta;
+    stampPayload[fieldName] = now;
+    (localPatch as any)[fieldName] = now;
+  }
+
+  const cleanDelCode = String(extra?.deletedCode || '').trim();
+  if (cleanDelCode) {
+    stampPayload.lastDeletedCode = cleanDelCode;
+    stampPayload.lastDeletedAt = now;
+  }
+  const cleanDelSaleId = String(extra?.deletedSaleId || '').trim();
+  if (cleanDelSaleId) {
+    stampPayload.lastDeletedSaleId = cleanDelSaleId;
+    stampPayload.lastDeletedSaleAt = now;
+  }
+
+  setLocalCloudSyncStamps(localPatch, slug);
+  if (scopeList.includes('inventory')) {
+    try {
+      localStorage.setItem(getScopedCacheKey(BASE_CACHE_KEYS.INVENTORY_TS, slug), String(now));
+    } catch {}
+  }
+
+  if (extra?.batch) {
+    extra.batch.set(syncRef, stampPayload, { merge: true });
+    return now;
+  }
+
+  if (isFirestoreQuotaExhausted()) {
+    return now;
+  }
+
+  try {
+    await withFirestoreTimeout(setDoc(syncRef, stampPayload, { merge: true }), 4000);
+  } catch (err) {
+    console.warn('Could not update multi-scope sync_state stamp:', err);
+  }
+  return now;
+}
+
 export async function touchInventorySyncStamp(
   batch?: WriteBatch,
   companyId = getActiveCompanyId(),
   deletedCode?: string
 ): Promise<number> {
-  const now = Date.now();
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  const syncRef = doc(db, 'settings', getSyncStateDocId(slug));
-  try {
-    localStorage.setItem(getScopedCacheKey(BASE_CACHE_KEYS.INVENTORY_TS, slug), String(now));
-  } catch {}
-
-  const cleanDel = String(deletedCode || '').trim();
-  const stampPayload: Record<string, any> = {
-    storeName: `Sync ${slug}`,
-    updatedAt: now,
-    ...(cleanDel ? { lastDeletedCode: cleanDel, lastDeletedAt: now } : {}),
-  };
-
-  if (batch) {
-    batch.set(syncRef, stampPayload, { merge: true });
-    return now;
-  }
-
-  try {
-    await setDoc(syncRef, stampPayload, { merge: true });
-  } catch (err) {
-    console.warn('Could not update sync_state stamp:', err);
-  }
-  return now;
+  return touchCloudSyncStamp('inventory', companyId, { deletedCode, batch });
 }
 
 // ----------------- BACKEND MULTI-DEVICE CLOUD SYNC HUB HELPERS -----------------
@@ -2592,7 +2725,7 @@ function mapFullRestDocToProduct(docObj: any, fallbackSlug: string): Product | n
 
 export async function fetchSyncStateFromCloud(
   companyId = getActiveCompanyId()
-): Promise<{ updatedAt: number; lastDeletedCode?: string; lastDeletedAt?: number } | null> {
+): Promise<CloudSyncStateMeta | null> {
   if (typeof window === 'undefined') return null;
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : resolveCompanySlugFromInput(companyId);
   const docId = getSyncStateDocId(slug);
@@ -2600,15 +2733,29 @@ export async function fetchSyncStateFromCloud(
     firebaseConfig.apiKey
   )}`;
   try {
-    const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 4500);
+    const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 5000);
     if (!res.ok) return null;
     const json = await res.json();
     if (!json?.fields) return { updatedAt: 0 };
     const data = decodeFirestoreRestFields(json.fields);
+    const baseUpdatedAt = Number(data.updatedAt) || 0;
     return {
-      updatedAt: Number(data.updatedAt) || 0,
+      updatedAt: baseUpdatedAt,
+      inventoryUpdatedAt: Number(data.inventoryUpdatedAt) || baseUpdatedAt,
+      salesUpdatedAt: Number(data.salesUpdatedAt) || 0,
+      posFinanceUpdatedAt: Number(data.posFinanceUpdatedAt) || 0,
+      purchasesUpdatedAt: Number(data.purchasesUpdatedAt) || 0,
+      suppliersUpdatedAt: Number(data.suppliersUpdatedAt) || 0,
+      warehousesUpdatedAt: Number(data.warehousesUpdatedAt) || 0,
+      settingsUpdatedAt: Number(data.settingsUpdatedAt) || 0,
+      usersUpdatedAt: Number(data.usersUpdatedAt) || 0,
+      restaurantUpdatedAt: Number(data.restaurantUpdatedAt) || 0,
+      rechargesUpdatedAt: Number(data.rechargesUpdatedAt) || 0,
       lastDeletedCode: typeof data.lastDeletedCode === 'string' ? data.lastDeletedCode : undefined,
       lastDeletedAt: Number(data.lastDeletedAt) || 0,
+      lastDeletedSaleId:
+        typeof data.lastDeletedSaleId === 'string' ? data.lastDeletedSaleId : undefined,
+      lastDeletedSaleAt: Number(data.lastDeletedSaleAt) || 0,
     };
   } catch {
     return null;
@@ -2647,6 +2794,136 @@ export async function fetchInventoryDeltaFromCloud(
     items,
     needsFullRefresh: docRows.length >= 200,
   };
+}
+
+export async function fetchSalesDeltaFromCloud(
+  sinceTs: number,
+  companyId = getActiveCompanyId()
+): Promise<{ sales: SaleRecord[]; needsFullRefresh: boolean } | null> {
+  if (typeof window === 'undefined' || !sinceTs || sinceTs <= 0) return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const safeSince = Math.max(1, Math.floor(sinceTs));
+  const rows = await runPublicCatalogRestQuery({
+    from: [{ collectionId: 'sales' }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: 'updatedAt' },
+        op: 'GREATER_THAN',
+        value: { integerValue: String(safeSince) },
+      },
+    },
+    limit: 200,
+  });
+  if (!rows) return null;
+
+  const docRows = rows.filter((r) => r?.document);
+  const sales: SaleRecord[] = [];
+  for (const row of docRows) {
+    const docObj = row.document;
+    if (!docObj?.fields) continue;
+    const docId = String(docObj.name || '').split('/').pop() || '';
+    if (!docId) continue;
+    const data = decodeFirestoreRestFields(docObj.fields);
+    const mapped = mapSaleDataToRecord(docId, data, slug);
+    if (mapped) sales.push(mapped);
+  }
+  sales.sort((a, b) => b.timestamp - a.timestamp);
+  return {
+    sales,
+    needsFullRefresh: docRows.length >= 200,
+  };
+}
+
+export async function fetchPOSFinanceFromCloudRest(
+  companyId = getActiveCompanyId()
+): Promise<POSFinanceStoreData | null> {
+  if (typeof window === 'undefined') return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const docId = getPOSFinanceDocId(slug);
+  const url = `${PUBLIC_REST_BASE}/settings/${encodeURIComponent(docId)}?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+  try {
+    const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 5000);
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.fields) return null;
+    const data = decodeFirestoreRestFields(json.fields);
+    const parsed = sanitizePOSFinanceDoc(slug, data);
+    const cached = getCachedPOSFinanceData(slug);
+    const merged = mergePOSFinanceObjects(slug, cached, parsed);
+    setCachedPOSFinanceData(merged, slug);
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchStoreWarehousesFromCloudRest(
+  companyId = getActiveCompanyId()
+): Promise<StoreWarehousesData | null> {
+  if (typeof window === 'undefined') return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const docId = getWarehousesDocId(slug);
+  const url = `${PUBLIC_REST_BASE}/settings/${encodeURIComponent(docId)}?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+  try {
+    const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 5000);
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.fields) return null;
+    const data = decodeFirestoreRestFields(json.fields);
+    const parsed = sanitizeWarehousesDoc(slug, data);
+    setCachedStoreWarehouses(parsed, slug);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchStoreSettingsFromCloudRest(
+  companyId = getActiveCompanyId()
+): Promise<Partial<StoreSettings> | null> {
+  if (typeof window === 'undefined') return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  const docId = getStoreProfileDocId(slug);
+  const url = `${PUBLIC_REST_BASE}/settings/${encodeURIComponent(docId)}?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+  try {
+    const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 5000);
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.fields) return null;
+    const data = decodeFirestoreRestFields(json.fields);
+    if (data.accessPassword) {
+      data.accessPassword = HASHED_PASSWORD_MASK;
+    }
+    return data as Partial<StoreSettings>;
+  } catch {
+    return null;
+  }
+}
+
+export async function flushPendingSalesToFirestore(
+  companyId = getActiveCompanyId()
+): Promise<number> {
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+  if (isFirestoreQuotaExhausted()) return 0;
+  const pending: SaleRecord[] = [];
+  for (const entry of recentLocalSalesMap.values()) {
+    if (entry.slug === slug && entry.sale?.id) {
+      pending.push(entry.sale);
+    }
+  }
+  if (pending.length === 0) return 0;
+  try {
+    await recoverUnsyncedSalesToFirestore(pending, slug);
+    return pending.length;
+  } catch {
+    return 0;
+  }
 }
 
 export async function findProductByCodeInCloud(
@@ -4244,6 +4521,7 @@ export async function saveSupplierToFirestore(
     if (supplier.address?.trim()) payload.address = supplier.address.trim();
 
     await setDoc(docRef, payload, { merge: true });
+    touchCloudSyncStamp('suppliers', slug).catch(() => {});
 
     if (oldName && oldName !== supplier.name && inventoryItems && inventoryItems.length > 0) {
       const batch = writeBatch(db);
@@ -4252,7 +4530,7 @@ export async function saveSupplierToFirestore(
         if (item.supplier === oldName) {
           const itemDocId = getScopedDocId(item.code, slug);
           const itemRef = doc(db, 'inventory', itemDocId);
-          batch.update(itemRef, { supplier: supplier.name.trim() });
+          batch.update(itemRef, { supplier: supplier.name.trim(), updatedAt: Date.now() });
           count++;
         }
       });
@@ -5240,6 +5518,7 @@ export async function saveStoreSettingsToFirestore(
       compUpdate.adminPassword = hashedPassForFirestore;
     }
     await setDoc(compRef, compUpdate, { merge: true }).catch(() => {});
+    touchCloudSyncStamp('settings', slug).catch(() => {});
   } catch (error) {
     if (isQuotaOrNetworkError(error)) {
       console.warn('Store settings saved in local cache; cloud sync deferred:', error);
@@ -5251,15 +5530,12 @@ export async function saveStoreSettingsToFirestore(
 
 // ----------------- SALES & POS OPERATIONS -----------------
 
-function parseSaleDocsFromSnapshot(snapshot: any, slug: string): SaleRecord[] {
-  const records: SaleRecord[] = [];
-  snapshot.forEach((docSnap: any) => {
-    const data = docSnap.data();
-    if (!belongsToCompany(data.companyId, slug, docSnap.id)) return;
-    records.push({
-      id: docSnap.id,
+function mapSaleDataToRecord(docId: string, data: Record<string, any>, slug: string): SaleRecord | null {
+  if (!data || !belongsToCompany(data.companyId, slug, docId)) return null;
+  return {
+      id: docId,
       companyId: data.companyId || slug,
-      saleNumber: data.saleNumber || `VTA-${docSnap.id.slice(-6)}`,
+      saleNumber: data.saleNumber || `VTA-${docId.slice(-6)}`,
       timestamp: Number(data.timestamp) || Date.now(),
       updatedAt: Number(data.updatedAt || data.timestamp || 0),
       date: data.date || '',
@@ -5459,7 +5735,14 @@ function parseSaleDocsFromSnapshot(snapshot: any, slug: string): SaleRecord[] {
         data.loyaltyPointsBalanceAfter !== undefined
           ? Number(data.loyaltyPointsBalanceAfter)
           : undefined,
-    });
+  };
+}
+
+function parseSaleDocsFromSnapshot(snapshot: any, slug: string): SaleRecord[] {
+  const records: SaleRecord[] = [];
+  snapshot.forEach((docSnap: any) => {
+    const mapped = mapSaleDataToRecord(docSnap.id, docSnap.data(), slug);
+    if (mapped) records.push(mapped);
   });
   records.sort((a, b) => b.timestamp - a.timestamp);
   return records;
@@ -6144,12 +6427,12 @@ export async function recordSaleInFirestore(
         )
       : Promise.resolve();
 
-  // Save sale document & inventory batch to Firestore in parallel, capped at 2.5s so a stalled
-  // WebChannel/multi-tab lock NEVER freezes the POS checkout (Firestore IndexedDB keeps retrying in background)
+  // Save sale document & inventory batch to Firestore in parallel with mobile-safe 5s timeout
   const firestoreSalePromise = (async () => {
     if (isFirestoreQuotaExhausted()) return;
     try {
-      await withFirestoreTimeout(setDoc(saleRef, stripUndefinedDeep(payload)), 2500);
+      await withFirestoreTimeout(setDoc(saleRef, stripUndefinedDeep(payload)), 5000);
+      touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
       if (isQuotaOrNetworkError(error)) {
         console.warn('Sale saved in local cache & hub; cloud sync continuing in background:', error);
@@ -6162,8 +6445,8 @@ export async function recordSaleInFirestore(
   const firestoreInvPromise = (async () => {
     if (finalPayloadsByDocId.size === 0 || isFirestoreQuotaExhausted()) return;
     try {
-      await touchInventorySyncStamp(invBatch, slug);
-      await withFirestoreTimeout(invBatch.commit(), 2500);
+      await touchCloudSyncStamp(['inventory', 'sales'], slug, { batch: invBatch });
+      await withFirestoreTimeout(invBatch.commit(), 5000);
       markProductsSyncedToCloud(
         hubUpdatedProducts.map((p) => p.code),
         slug
@@ -6261,8 +6544,9 @@ export async function recordCreditPaymentInFirestore(
           }),
           { merge: true }
         ),
-        2500
+        5000
       );
+      touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
       if (isQuotaOrNetworkError(error)) {
         console.warn('Credit payment saved in local cache & hub; cloud sync deferred:', error);
@@ -6447,7 +6731,8 @@ export async function updateSaleInFirestore(
   const fsEditPromise = (async () => {
     if (isFirestoreQuotaExhausted()) return;
     try {
-      await withFirestoreTimeout(setDoc(saleRef, stripUndefinedDeep(payload), { merge: true }), 2500);
+      await withFirestoreTimeout(setDoc(saleRef, stripUndefinedDeep(payload), { merge: true }), 5000);
+      touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
       if (isQuotaOrNetworkError(error)) {
         console.warn('Sale update saved in local cache & hub; cloud sync deferred:', error);
@@ -6630,8 +6915,9 @@ export async function cancelSaleInFirestore(
           }),
           { merge: true }
         ),
-        2500
+        5000
       );
+      touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
       if (isQuotaOrNetworkError(error)) {
         console.warn('Sale cancellation saved in local cache & hub; cloud sync deferred:', error);
@@ -6900,7 +7186,8 @@ export async function deleteSaleFromFirestore(
   }
 
   try {
-    await withFirestoreTimeout(deleteDoc(doc(db, 'sales', saleId)), 2500);
+    await withFirestoreTimeout(deleteDoc(doc(db, 'sales', saleId)), 5000);
+    touchCloudSyncStamp('sales', slug, { deletedSaleId: saleId }).catch(() => {});
   } catch (error) {
     if (isQuotaOrNetworkError(error)) {
       console.warn('Sale deletion deferred due to quota/network:', error);
@@ -7319,7 +7606,7 @@ export async function recordPurchaseInFirestore(
       pushProductSaveToBackendHub(undefined, undefined, slug, hubPurchasedProducts).catch(() => {});
     }
 
-    await touchInventorySyncStamp(batch, slug);
+    await touchCloudSyncStamp(['inventory', 'purchases'], slug, { batch });
     await batch.commit();
     const purchasedCodes = (purchaseData.items || [])
       .map((it) => (it.code || '').trim())
@@ -7790,7 +8077,8 @@ export async function saveUserToFirestore(
     if (hashedUserPass) {
       firestorePayload.password = hashedUserPass;
     }
-    await withFirestoreTimeout(setDoc(docRef, firestorePayload, { merge: true }), 2000);
+    await withFirestoreTimeout(setDoc(docRef, firestorePayload, { merge: true }), 5000);
+    touchCloudSyncStamp('users', slug).catch(() => {});
   } catch (error) {
     if (isQuotaOrNetworkError(error) || String(error).includes('timed out')) {
       console.warn('User saved in local cache & backend hub; Firestore sync deferred:', error);
@@ -9598,9 +9886,10 @@ export async function savePOSFinanceDataToFirestore(
           }),
           { merge: true }
         ),
-        2000
+        5000
       ),
     ]);
+    touchCloudSyncStamp('posFinance', slug).catch(() => {});
     return normalized;
   } catch (error) {
     if (isQuotaOrNetworkError(error) || String(error).includes('timed out')) {
@@ -9969,6 +10258,7 @@ export async function saveStoreWarehousesToFirestore(
       }),
       { merge: true }
     );
+    touchCloudSyncStamp('warehouses', slug).catch(() => {});
     return normalized;
   } catch (error) {
     if (isQuotaOrNetworkError(error)) {
