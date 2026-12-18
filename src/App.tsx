@@ -187,7 +187,6 @@ import {
   fetchBackendSyncStatus,
   subscribeToBackendSyncStream,
   fetchAuthoritativeHubSnapshot,
-  flushPendingHubQueue,
   getSyncClientId,
   resetFirestoreQuotaState,
   pushProductSaveToBackendHub,
@@ -200,15 +199,14 @@ import {
   setLocalCloudSyncStamps,
   fetchInventoryDeltaFromCloud,
   fetchSalesDeltaFromCloud,
+  fetchRecentSalesFromCloudRest,
   fetchPOSFinanceFromCloudRest,
   fetchStoreWarehousesFromCloudRest,
   fetchStoreSettingsFromCloudRest,
-  flushPendingInventoryToFirestore,
-  flushPendingSalesToFirestore,
+  clearLegacyOfflineQueues,
   HASHED_PASSWORD_MASK,
   isMaskedOrHashedPassword,
 } from './firebase/firestoreService';
-import { ensureFirestoreNetworkOnline } from './firebase/config';
 import { applyColorStockDelta } from './utils/productColorUtils';
 import {
   Database,
@@ -1713,20 +1711,9 @@ export const App: React.FC = () => {
             scopeSet.has('sales') ||
             (snap.deletedSaleIds?.length || 0) > 0)
         ) {
-          if (isCloudAuthoritative) {
-            setSales((prev) => {
-              const nowMs = Date.now();
-              const recentLocal = prev.filter((s) => {
-                if (!s?.id || delSalesSet.has(s.id)) return false;
-                const ts = Number(s.updatedAt || s.timestamp || 0);
-                return ts > 0 && nowMs - ts < 90_000;
-              });
-              if (recentLocal.length === 0) return snap.sales || [];
-              return mergeSalesUnion(recentLocal, snap.sales || [], delSalesSet);
-            });
-          } else {
-            setSales((prev) => mergeSalesUnion(prev, snap.sales || [], delSalesSet));
-          }
+          // Always union existing state with server snapshot (removing only explicit delSalesSet)
+          // so a stale snapshot from another instance NEVER wipes out sales created on Mobile or PC.
+          setSales((prev) => mergeSalesUnion(prev, snap.sales || [], delSalesSet));
         }
         if (snap.posFinance) {
           setPosFinanceData((prev) =>
@@ -1853,9 +1840,12 @@ export const App: React.FC = () => {
                   : nowMs - 24 * 60 * 60 * 1000;
               const delta = await fetchInventoryDeltaFromCloud(sinceTs, activeCompanyId);
               if (!isMounted) return;
-              const effectiveInvTs = Math.max(remoteInvTs, localInvTs, nowMs);
-              lastCloudInventoryTsRef.current = effectiveInvTs;
-              stampPatch.inventoryUpdatedAt = effectiveInvTs;
+              const effectiveInvTs =
+                remoteInvTs > 0 ? Math.max(remoteInvTs, localInvTs) : localInvTs;
+              if (effectiveInvTs > 0) {
+                lastCloudInventoryTsRef.current = effectiveInvTs;
+                stampPatch.inventoryUpdatedAt = effectiveInvTs;
+              }
               if (!delta) return;
               if (delta.needsFullRefresh) {
                 const full = await fetchInventorySmart(true, activeCompanyId);
@@ -1887,17 +1877,24 @@ export const App: React.FC = () => {
             (async () => {
               const sinceTs =
                 localSalesTs > 0
-                  ? Math.max(1, localSalesTs - 20_000)
-                  : nowMs - 24 * 60 * 60 * 1000;
-              const delta = await fetchSalesDeltaFromCloud(sinceTs, activeCompanyId);
+                  ? Math.max(1, localSalesTs - 60_000)
+                  : nowMs - 48 * 60 * 60 * 1000;
+              const [delta, recentRestSales] = await Promise.all([
+                fetchSalesDeltaFromCloud(sinceTs, activeCompanyId),
+                forceCheckRecent
+                  ? fetchRecentSalesFromCloudRest(activeCompanyId, 120)
+                  : Promise.resolve(null),
+              ]);
               if (!isMounted) return;
-              const effectiveSalesTs = Math.max(remoteSalesTs, localSalesTs, nowMs);
-              stampPatch.salesUpdatedAt = effectiveSalesTs;
-              if (!delta) return;
-              if (delta.needsFullRefresh) {
+              // Advance local sales stamp only to the remote server stamp (never ahead to local nowMs)
+              // so offline/recovered mobile sales with slightly earlier timestamps are never skipped.
+              if (remoteSalesTs > 0) {
+                stampPatch.salesUpdatedAt = Math.max(remoteSalesTs, localSalesTs);
+              }
+              if (delta?.needsFullRefresh) {
                 const fullSales = await fetchSalesOnce(true, activeCompanyId);
                 if (isMounted && fullSales.length > 0) {
-                  setSales(fullSales);
+                  setSales((prev) => mergeSalesUnion(prev, fullSales, new Set()));
                   anyUpdated = true;
                 }
                 return;
@@ -1906,9 +1903,14 @@ export const App: React.FC = () => {
               if (meta.lastDeletedSaleId && (meta.lastDeletedSaleAt || 0) >= sinceTs) {
                 delSalesSet.add(meta.lastDeletedSaleId.trim());
               }
-              if (delta.sales.length > 0 || delSalesSet.size > 0) {
+              const incomingSales = mergeSalesUnion(
+                delta?.sales || [],
+                recentRestSales || [],
+                delSalesSet
+              );
+              if (incomingSales.length > 0 || delSalesSet.size > 0) {
                 setSales((prev) => {
-                  const merged = mergeSalesUnion(prev, delta.sales, delSalesSet);
+                  const merged = mergeSalesUnion(prev, incomingSales, delSalesSet);
                   setCachedSales(merged, activeCompanyId);
                   return merged;
                 });
@@ -1924,7 +1926,9 @@ export const App: React.FC = () => {
             (async () => {
               const freshFinance = await fetchPOSFinanceFromCloudRest(activeCompanyId);
               if (!isMounted) return;
-              stampPatch.posFinanceUpdatedAt = Math.max(remoteFinanceTs, localFinanceTs, nowMs);
+              if (remoteFinanceTs > 0) {
+                stampPatch.posFinanceUpdatedAt = Math.max(remoteFinanceTs, localFinanceTs);
+              }
               if (freshFinance) {
                 setPosFinanceData((prev) =>
                   mergePOSFinanceObjects(activeCompanyId, prev, freshFinance)
@@ -2059,32 +2063,23 @@ export const App: React.FC = () => {
       }
     });
 
-    // 2. Immediate initial authoritative catch-up upon authentication (hub + Firestore REST multi-scope delta)
-    ensureFirestoreNetworkOnline().catch(() => {});
+    // 2. Purge any legacy local offline queues once on boot, then pull fresh cloud state immediately
+    clearLegacyOfflineQueues(activeCompanyId);
     applyAuthoritativeSnapshot();
     syncAllCloudScopesDelta(true);
 
-    // 3. Lightweight 1-read heartbeat every 12s while visible (guarantees Mobile <-> PC sync across networks & Cloud Run instances)
+    // 3. Fast 1-read online heartbeat every 4s while visible (1-4s Mobile <-> PC sync across networks & instances)
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         checkHubUpdates(false);
       }
-    }, 12000);
+    }, 4000);
 
     // 4. Instant wake-up sync when returning to the app on Mobile / switching tabs / bfcache pageshow / reconnecting internet
     const triggerMobileResumeSync = () => {
       lastVisibilityCheckRef.current = Date.now();
-      ensureFirestoreNetworkOnline().catch(() => {});
-      Promise.allSettled([
-        flushPendingHubQueue(),
-        flushPendingInventoryToFirestore(activeCompanyId),
-        flushPendingSalesToFirestore(activeCompanyId),
-      ])
-        .then(() => {
-          applyAuthoritativeSnapshot();
-          syncAllCloudScopesDelta(true);
-        })
-        .catch(() => {});
+      applyAuthoritativeSnapshot();
+      syncAllCloudScopesDelta(true);
     };
 
     const handleVisibilityChange = () => {
@@ -2101,14 +2096,7 @@ export const App: React.FC = () => {
       const now = Date.now();
       if (now - lastVisibilityCheckRef.current > 1500) {
         lastVisibilityCheckRef.current = now;
-        ensureFirestoreNetworkOnline().catch(() => {});
-        Promise.allSettled([
-          flushPendingHubQueue(),
-          flushPendingInventoryToFirestore(activeCompanyId),
-          flushPendingSalesToFirestore(activeCompanyId),
-        ])
-          .then(() => checkHubUpdates(true))
-          .catch(() => {});
+        checkHubUpdates(true);
       }
     };
 
@@ -2241,14 +2229,9 @@ export const App: React.FC = () => {
     if (isSyncing) return;
     setIsSyncing(true);
     try {
-      // Step 0: Wake up Firestore network transport & push any pending local mobile/PC writes UP to the cloud first
+      // Step 0: Reset any transient quota flag and clear legacy offline queues
       resetFirestoreQuotaState();
-      await ensureFirestoreNetworkOnline().catch(() => {});
-      await Promise.allSettled([
-        flushPendingHubQueue(),
-        flushPendingInventoryToFirestore(activeCompanyId),
-        flushPendingSalesToFirestore(activeCompanyId),
-      ]);
+      clearLegacyOfflineQueues(activeCompanyId);
 
       // Step 1: Force full server-side Firestore reconciliation FIRST so tombstones & updateTimeMs are exact
       const reconciledSnap = await fetchAuthoritativeHubSnapshot(
@@ -2267,6 +2250,7 @@ export const App: React.FC = () => {
         freshSuppliers,
         freshPurchases,
         freshSales,
+        restRecentSales,
         freshPosFinance,
         restPosFinance,
         freshAudit,
@@ -2282,6 +2266,7 @@ export const App: React.FC = () => {
         fetchSuppliersOnce(true, activeCompanyId),
         fetchPurchasesOnce(true, activeCompanyId),
         fetchSalesOnce(true, activeCompanyId),
+        fetchRecentSalesFromCloudRest(activeCompanyId, 150),
         fetchPOSFinanceDataOnce(activeCompanyId),
         fetchPOSFinanceFromCloudRest(activeCompanyId),
         fetchAuditHistoryOnce(true, activeCompanyId),
@@ -2333,10 +2318,12 @@ export const App: React.FC = () => {
               delCodesSet,
               delIdsSet
             );
-      const mergedSales =
-        reconciledSnap?.hydratedFromCloud && Array.isArray(reconciledSnap.sales)
-          ? mergeSalesUnion(reconciledSnap.sales, freshSales || [], delSalesSet)
-          : mergeSalesUnion(reconciledSnap?.sales || [], freshSales || [], delSalesSet);
+      const mergedSalesBase = mergeSalesUnion(
+        reconciledSnap?.sales || [],
+        freshSales || [],
+        delSalesSet
+      );
+      const mergedSales = mergeSalesUnion(mergedSalesBase, restRecentSales || [], delSalesSet);
       const mergedFinanceBase = mergePOSFinanceObjects(
         activeCompanyId,
         reconciledSnap?.posFinance || null,

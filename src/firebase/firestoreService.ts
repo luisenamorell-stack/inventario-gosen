@@ -3,19 +3,14 @@ import {
   doc,
   setDoc,
   deleteDoc,
-  onSnapshot,
   writeBatch,
   getDocs,
-  getDocsFromCache,
-  getDocsFromServer,
   getDoc,
-  getDocFromCache,
-  getDocFromServer,
   query,
   where,
   limit,
   WriteBatch
-} from 'firebase/firestore';
+} from 'firebase/firestore/lite';
 import {
   Product,
   Supplier,
@@ -1850,92 +1845,11 @@ function parseInventorySnapshotDocs(snapshot: any, slug: string, fromServer = tr
   return applyPendingMutationsToInventory(items, slug, fromServer);
 }
 
+// Online-only mode: no local offline inventory queue replay on boot or sync
 export async function flushPendingInventoryToFirestore(
-  companyId = getActiveCompanyId()
+  _companyId = getActiveCompanyId()
 ): Promise<number> {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  const mut = getPendingMutations(slug);
-  const unsyncedList = Array.from(new Set(mut.unsyncedCodes || []));
-  if (unsyncedList.length === 0) return 0;
-
-  const toPush: Product[] = [];
-  for (const codeKey of unsyncedList) {
-    const prod = mut.upserts[codeKey];
-    if (prod && prod.code && prod.name) {
-      toPush.push(prod);
-    }
-  }
-  if (toPush.length === 0) return 0;
-
-  let pushedCount = 0;
-  const CHUNK_SIZE = 350;
-  try {
-    for (let i = 0; i < toPush.length; i += CHUNK_SIZE) {
-      const chunk = toPush.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      const pushedCodes: string[] = [];
-
-      for (const product of chunk) {
-        const cleanCode = product.code.trim();
-        if (!cleanCode) continue;
-        const docId = getScopedDocId(cleanCode, slug);
-        const docRef = doc(db, 'inventory', docId);
-        const safeImg =
-          product.img && product.img.length <= 900_000 ? product.img.trim() : '';
-        const safeImg2 =
-          product.img2 && product.img2.length <= 900_000 && (safeImg.length + product.img2.length <= 940_000)
-            ? product.img2.trim()
-            : '';
-
-        const payload: Record<string, any> = {
-          companyId: slug,
-          code: cleanCode,
-          name: product.name.trim(),
-          category: (product.category || 'Otros').trim(),
-          cost: Math.max(0, Number(product.cost) || 0),
-          price: Math.max(0, Number(product.price) || 0),
-          ...(product.creditPrice !== undefined ? { creditPrice: Math.max(0, Number(product.creditPrice) || 0) } : {}),
-          discount: Math.max(0, Number(product.discount) || 0),
-          discountType: product.discountType === 'percent' ? 'percent' : 'fixed',
-          discountValue: Math.max(0, Number(product.discountValue) || Number(product.discount) || 0),
-          stock: Math.max(0, Math.round(Number(product.stock) || 0)),
-        };
-        if (product.size?.trim()) payload.size = product.size.trim();
-        if (Array.isArray(product.colors) && product.colors.length > 0) {
-          payload.colors = product.colors;
-          payload.color = product.colors.join(', ');
-        } else if (product.color?.trim()) {
-          payload.color = product.color.trim();
-        }
-        if (product.supplier?.trim()) payload.supplier = product.supplier.trim();
-        if (safeImg) payload.img = safeImg;
-        if (safeImg2) payload.img2 = safeImg2;
-        if (product.warehouseStocks && typeof product.warehouseStocks === 'object') {
-          payload.warehouseStocks = product.warehouseStocks;
-        }
-        const normalizedCS = normalizeColorStocks(
-          Array.isArray(product.colors) ? product.colors : [],
-          product.colorStocks
-        );
-        payload.colorStocks = normalizedCS ?? null;
-
-        batch.set(docRef, stripUndefinedDeep(payload), { merge: true });
-        pushedCodes.push(cleanCode);
-      }
-
-      if (pushedCodes.length > 0) {
-        await batch.commit();
-        markProductsSyncedToCloud(pushedCodes, slug);
-        pushedCount += pushedCodes.length;
-      }
-    }
-    if (pushedCount > 0) {
-      await touchInventorySyncStamp(undefined, slug);
-    }
-  } catch (err) {
-    console.warn('Could not flush pending local products to Firestore:', err);
-  }
-  return pushedCount;
+  return 0;
 }
 
 export type CloudSyncScope =
@@ -2090,7 +2004,11 @@ export async function touchCloudSyncStamp(
   try {
     await withFirestoreTimeout(setDoc(syncRef, stampPayload, { merge: true }), 4000);
   } catch (err) {
-    console.warn('Could not update multi-scope sync_state stamp:', err);
+    // Direct HTTPS Firestore REST fallback so mobile WebChannel stalls never block sync_state updates
+    const restOk = await patchSyncStateViaFirestoreRest(getSyncStateDocId(slug), stampPayload);
+    if (!restOk) {
+      console.warn('Could not update multi-scope sync_state stamp:', err);
+    }
   }
   return now;
 }
@@ -2315,6 +2233,185 @@ function decodeFirestoreRestFields(fields: Record<string, any> | undefined): Rec
     if (decoded !== undefined) out[k] = decoded;
   }
   return out;
+}
+
+function encodeFirestoreRestValue(val: any): Record<string, any> | undefined {
+  if (val === undefined) return undefined;
+  if (val === null) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
+    if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+      return { integerValue: String(val) };
+    }
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    const values = val
+      .map((item) => encodeFirestoreRestValue(item))
+      .filter((encoded): encoded is Record<string, any> => encoded !== undefined);
+    return values.length > 0 ? { arrayValue: { values } } : { arrayValue: {} };
+  }
+  if (typeof val === 'object') {
+    const fields = encodeFirestoreRestFields(val);
+    return { mapValue: { fields } };
+  }
+  return undefined;
+}
+
+function encodeFirestoreRestFields(obj: Record<string, any>): Record<string, any> {
+  const fields: Record<string, any> = {};
+  if (!obj || typeof obj !== 'object') return fields;
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined) continue;
+    const encoded = encodeFirestoreRestValue(v);
+    if (encoded !== undefined) {
+      fields[k] = encoded;
+    }
+  }
+  return fields;
+}
+
+async function patchSyncStateViaFirestoreRest(
+  docId: string,
+  stampPayload: Record<string, any>
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !docId) return false;
+  try {
+    const clean = stripUndefinedDeep(stampPayload);
+    const fieldPaths = Object.keys(clean);
+    if (fieldPaths.length === 0) return false;
+    const maskParams = fieldPaths
+      .map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`)
+      .join('&');
+    const url = `${PUBLIC_REST_BASE}/settings/${encodeURIComponent(
+      docId
+    )}?key=${encodeURIComponent(firebaseConfig.apiKey)}&${maskParams}`;
+    const res = await fetchJsonWithTimeout(
+      url,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: encodeFirestoreRestFields(clean) }),
+      },
+      5500
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+const LEGACY_OFFLINE_QUEUE_PREFIXES = [
+  'stockmaster_pending_sales_v1_',
+  'stockmaster_pending_mutations_',
+  'stockmaster_hub_queue_',
+];
+
+export function clearLegacyOfflineQueues(companyId?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (LEGACY_OFFLINE_QUEUE_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        keysToRemove.push(k);
+      }
+    }
+    if (companyId) {
+      const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
+      for (const prefix of LEGACY_OFFLINE_QUEUE_PREFIXES) {
+        keysToRemove.push(`${prefix}${slug}`);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function getPendingSalesQueue(_companyId = getActiveCompanyId()): SaleRecord[] {
+  return [];
+}
+
+function buildFirestoreSafeSalePayload(
+  sale: SaleRecord,
+  slug: string,
+  forceUpdatedAt?: number
+): Record<string, any> {
+  const { id, ...rest } = sale;
+  const safeTs = Number(sale.timestamp) || Date.now();
+  const safeUpdatedAt = forceUpdatedAt || Number(sale.updatedAt) || Date.now();
+  const safeTotal = Math.max(0, Number(sale.total) || 0);
+  const safeItems = Array.isArray(sale.items) ? sale.items.slice(0, 500) : [];
+  const safeCreditPayments = Array.isArray(sale.creditPayments)
+    ? sale.creditPayments.slice(0, 500)
+    : [];
+
+  return stripUndefinedDeep({
+    ...rest,
+    companyId: String(sale.companyId || slug).slice(0, 150),
+    saleNumber: String(sale.saleNumber || `VTA-${String(id || '').slice(-6) || '001'}`).slice(0, 100),
+    timestamp: safeTs,
+    date: String(sale.date || new Date(safeTs).toLocaleString()).slice(0, 150),
+    items: safeItems,
+    totalItems: Math.max(
+      0,
+      Math.round(
+        Number(sale.totalItems) ||
+          safeItems.reduce((acc, it) => acc + (Number(it?.quantity) || 1), 0)
+      )
+    ),
+    subtotal: Number(sale.subtotal) || 0,
+    discount: Number(sale.discount) || 0,
+    tax: Number(sale.tax) || 0,
+    total: safeTotal,
+    paymentMethod: String(sale.paymentMethod || 'cash').slice(0, 100),
+    amountPaid: Number(sale.amountPaid) || 0,
+    change: Number(sale.change) || 0,
+    balanceDue: Math.max(0, Number(sale.balanceDue) || 0),
+    creditStatus: sale.creditStatus ? String(sale.creditStatus).slice(0, 50) : 'paid',
+    creditDueDate: String(sale.creditDueDate || '').slice(0, 100),
+    creditPayments: safeCreditPayments,
+    customerName: String(sale.customerName || 'Consumidor Final').slice(0, 300),
+    customerPhone: String(sale.customerPhone || '').slice(0, 100),
+    customerRtn: String(sale.customerRtn || '').slice(0, 100),
+    notes: String(sale.notes || '').slice(0, 1000),
+    status: sale.status === 'cancelled' ? 'cancelled' : 'completed',
+    cashier: String(sale.cashier || 'Administrador').slice(0, 150),
+    cashierRole: sale.cashierRole === 'admin' ? 'admin' : 'collaborator',
+    updatedAt: safeUpdatedAt,
+  });
+}
+
+async function writeSaleDocViaFirestoreRest(
+  sale: SaleRecord,
+  slug: string,
+  forceUpdatedAt?: number
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !sale?.id) return false;
+  try {
+    const payload = buildFirestoreSafeSalePayload(sale, slug, forceUpdatedAt);
+    const url = `${PUBLIC_REST_BASE}/sales/${encodeURIComponent(
+      sale.id
+    )}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetchJsonWithTimeout(
+      url,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: encodeFirestoreRestFields(payload) }),
+      },
+      6500
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
@@ -2803,35 +2900,88 @@ export async function fetchSalesDeltaFromCloud(
   if (typeof window === 'undefined' || !sinceTs || sinceTs <= 0) return null;
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
   const safeSince = Math.max(1, Math.floor(sinceTs));
+  const [byUpdatedRows, byTimestampRows] = await Promise.all([
+    runPublicCatalogRestQuery({
+      from: [{ collectionId: 'sales' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'updatedAt' },
+          op: 'GREATER_THAN',
+          value: { integerValue: String(safeSince) },
+        },
+      },
+      limit: 200,
+    }),
+    runPublicCatalogRestQuery({
+      from: [{ collectionId: 'sales' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'timestamp' },
+          op: 'GREATER_THAN',
+          value: { integerValue: String(safeSince) },
+        },
+      },
+      limit: 200,
+    }),
+  ]);
+  if (!byUpdatedRows && !byTimestampRows) return null;
+
+  const deletedSet = getLocallyDeletedSaleIds(slug);
+  const byId = new Map<string, SaleRecord>();
+  const combinedRows = [...(byUpdatedRows || []), ...(byTimestampRows || [])];
+  for (const row of combinedRows) {
+    const docObj = row?.document;
+    if (!docObj?.fields) continue;
+    const docId = String(docObj.name || '').split('/').pop() || '';
+    if (!docId || deletedSet.has(docId)) continue;
+    const data = decodeFirestoreRestFields(docObj.fields);
+    const mapped = mapSaleDataToRecord(docId, data, slug);
+    if (mapped) {
+      const existing = byId.get(mapped.id);
+      if (
+        !existing ||
+        Number(mapped.updatedAt || mapped.timestamp || 0) >=
+          Number(existing.updatedAt || existing.timestamp || 0)
+      ) {
+        byId.set(mapped.id, mapped);
+      }
+    }
+  }
+  const sales = Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp);
+  const updDocCount = (byUpdatedRows || []).filter((r) => r?.document).length;
+  const tsDocCount = (byTimestampRows || []).filter((r) => r?.document).length;
+  return {
+    sales,
+    needsFullRefresh: updDocCount >= 200 || tsDocCount >= 200,
+  };
+}
+
+export async function fetchRecentSalesFromCloudRest(
+  companyId = getActiveCompanyId(),
+  maxDocs = 120
+): Promise<SaleRecord[] | null> {
+  if (typeof window === 'undefined') return null;
+  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
   const rows = await runPublicCatalogRestQuery({
     from: [{ collectionId: 'sales' }],
-    where: {
-      fieldFilter: {
-        field: { fieldPath: 'updatedAt' },
-        op: 'GREATER_THAN',
-        value: { integerValue: String(safeSince) },
-      },
-    },
-    limit: 200,
+    orderBy: [{ field: { fieldPath: 'timestamp' }, direction: 'DESCENDING' }],
+    limit: Math.max(20, Math.min(300, maxDocs)),
   });
   if (!rows) return null;
 
-  const docRows = rows.filter((r) => r?.document);
+  const deletedSet = getLocallyDeletedSaleIds(slug);
   const sales: SaleRecord[] = [];
-  for (const row of docRows) {
-    const docObj = row.document;
+  for (const row of rows) {
+    const docObj = row?.document;
     if (!docObj?.fields) continue;
     const docId = String(docObj.name || '').split('/').pop() || '';
-    if (!docId) continue;
+    if (!docId || deletedSet.has(docId)) continue;
     const data = decodeFirestoreRestFields(docObj.fields);
     const mapped = mapSaleDataToRecord(docId, data, slug);
     if (mapped) sales.push(mapped);
   }
   sales.sort((a, b) => b.timestamp - a.timestamp);
-  return {
-    sales,
-    needsFullRefresh: docRows.length >= 200,
-  };
+  return sales;
 }
 
 export async function fetchPOSFinanceFromCloudRest(
@@ -2906,24 +3056,11 @@ export async function fetchStoreSettingsFromCloudRest(
   }
 }
 
+// Online-only mode: sales write directly to Firestore REST + Express Hub with zero offline queue replay
 export async function flushPendingSalesToFirestore(
-  companyId = getActiveCompanyId()
+  _companyId = getActiveCompanyId()
 ): Promise<number> {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) return 0;
-  const pending: SaleRecord[] = [];
-  for (const entry of recentLocalSalesMap.values()) {
-    if (entry.slug === slug && entry.sale?.id) {
-      pending.push(entry.sale);
-    }
-  }
-  if (pending.length === 0) return 0;
-  try {
-    await recoverUnsyncedSalesToFirestore(pending, slug);
-    return pending.length;
-  } catch {
-    return 0;
-  }
+  return 0;
 }
 
 export async function findProductByCodeInCloud(
@@ -3541,41 +3678,25 @@ export async function fetchAuthoritativeHubSnapshot(
 
     if (Array.isArray(data.sales)) {
       const deletedSet = getLocallyDeletedSaleIds(slug);
-      let cleanSales: SaleRecord[];
-      if (isCloudAuthoritative) {
-        const srvById = new Map<string, SaleRecord>();
-        for (const s of data.sales) {
-          if (s && s.id && !deletedSet.has(s.id)) {
-            srvById.set(s.id, s);
-          }
+      const cachedSales = getCachedSales(slug) || [];
+      const nowMs = Date.now();
+      const recentLocalList: SaleRecord[] = [];
+      for (const [k, entry] of recentLocalSalesMap.entries()) {
+        if (nowMs - entry.writtenAt > RECENT_LOCAL_SALE_TTL_MS) {
+          recentLocalSalesMap.delete(k);
+          continue;
         }
-        const nowMs = Date.now();
-        for (const [k, entry] of recentLocalSalesMap.entries()) {
-          if (nowMs - entry.writtenAt > RECENT_LOCAL_SALE_TTL_MS) {
-            recentLocalSalesMap.delete(k);
-            continue;
-          }
-          if (entry.slug !== slug) continue;
-          if (deletedSet.has(entry.sale.id)) {
-            recentLocalSalesMap.delete(k);
-            continue;
-          }
-          const srvMatch = srvById.get(entry.sale.id);
-          const localUpd = Number(entry.sale.updatedAt || entry.sale.timestamp || 0);
-          const srvUpd = Number(srvMatch?.updatedAt || srvMatch?.timestamp || 0);
-          if (!srvMatch || localUpd > srvUpd) {
-            srvById.set(entry.sale.id, entry.sale);
-          } else {
-            recentLocalSalesMap.delete(k);
-          }
+        if (entry.slug !== slug) continue;
+        if (deletedSet.has(entry.sale.id)) {
+          recentLocalSalesMap.delete(k);
+          continue;
         }
-        cleanSales = Array.from(srvById.values()).sort(
-          (a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0)
-        );
-      } else {
-        const cachedSales = getCachedSales(slug) || [];
-        cleanSales = mergeSalesUnion(cachedSales, data.sales, deletedSet);
+        recentLocalList.push(entry.sale);
       }
+      // Union local + server sales (excluding explicit deletedSet) so a stale snapshot
+      // never drops a sale created seconds ago on Mobile or PC.
+      const localCombined = mergeSalesUnion(cachedSales, recentLocalList, deletedSet);
+      const cleanSales = mergeSalesUnion(localCombined, data.sales, deletedSet);
       data.sales = cleanSales;
 
       if (
@@ -3673,38 +3794,9 @@ export async function fetchAuthoritativeHubSnapshot(
   }
 }
 
-// Lightweight retry queue for mobile network blips so mutations NEVER get lost
-interface PendingHubTask {
-  url: string;
-  body: Record<string, any>;
-}
-const pendingHubQueue: PendingHubTask[] = [];
-
+// Online-only mode: Hub broadcasts run directly over HTTPS with zero offline retry queue
 export async function flushPendingHubQueue(): Promise<void> {
-  if (typeof window === 'undefined' || !hasBackendAuthSession || pendingHubQueue.length === 0) {
-    return;
-  }
-  const tasks = pendingHubQueue.splice(0, pendingHubQueue.length);
-  for (const task of tasks) {
-    try {
-      const res = await fetch(task.url, {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAuthHeaders(),
-        body: JSON.stringify(task.body),
-      });
-      if (res.status === 401) {
-        hasBackendAuthSession = false;
-        return;
-      }
-      if (!res.ok) {
-        pendingHubQueue.push(task);
-      }
-    } catch {
-      pendingHubQueue.push(task);
-      break;
-    }
-  }
+  return;
 }
 
 export async function pushProductSaveToBackendHub(
@@ -3730,14 +3822,11 @@ export async function pushProductSaveToBackendHub(
     });
     if (res.status === 401) {
       hasBackendAuthSession = false;
-      pendingHubQueue.push({ url: '/api/cloud-sync/product-save', body });
-    } else if (!res.ok) {
-      pendingHubQueue.push({ url: '/api/cloud-sync/product-save', body });
-    } else {
+    } else if (res.ok) {
       hasBackendAuthSession = true;
     }
   } catch {
-    pendingHubQueue.push({ url: '/api/cloud-sync/product-save', body });
+    // Online-only: Firestore REST write is primary source of truth
   }
 }
 
@@ -3762,11 +3851,9 @@ export async function pushProductDeleteToBackendHub(
     });
     if (res.status === 401) {
       hasBackendAuthSession = false;
-    } else if (!res.ok) {
-      pendingHubQueue.push({ url: '/api/cloud-sync/product-delete', body });
     }
   } catch {
-    pendingHubQueue.push({ url: '/api/cloud-sync/product-delete', body });
+    // Online-only: Firestore REST write is primary source of truth
   }
 }
 
@@ -3826,9 +3913,6 @@ export async function syncCollectionsWithBackendHub(
       return null;
     }
     if (!res.ok) {
-      if (Object.keys(payload).length > 0) {
-        pendingHubQueue.push({ url: '/api/cloud-sync/collections', body });
-      }
       return null;
     }
     const data = await res.json();
@@ -3838,9 +3922,6 @@ export async function syncCollectionsWithBackendHub(
     }
     return data;
   } catch {
-    if (Object.keys(payload).length > 0) {
-      pendingHubQueue.push({ url: '/api/cloud-sync/collections', body });
-    }
     return null;
   }
 }
@@ -3897,16 +3978,12 @@ export async function fetchInventorySmart(
   const scopedQuery = getScopedInventoryQuery(slug);
 
   try {
-    if (forceRefresh) {
-      await flushPendingInventoryToFirestore(slug);
-    }
-
     const syncRef = doc(db, 'settings', getSyncStateDocId(slug));
     let remoteTs = 0;
     let recentDeletedCode: string | undefined;
     let recentDeletedAt = 0;
     if (!forceRefresh) {
-      // Check Firestore server directly via lightweight REST GET (bypasses stale Android IndexedDB cache!)
+      // Check Firestore server directly via lightweight REST GET
       const cloudSyncMeta = await fetchSyncStateFromCloud(slug);
       if (cloudSyncMeta) {
         remoteTs = cloudSyncMeta.updatedAt;
@@ -3914,7 +3991,7 @@ export async function fetchInventorySmart(
         recentDeletedAt = cloudSyncMeta.lastDeletedAt || 0;
       } else {
         try {
-          const syncSnap = await getDocFromServer(syncRef).catch(() => getDoc(syncRef));
+          const syncSnap = await getDoc(syncRef);
           remoteTs = syncSnap.exists() ? Number(syncSnap.data()?.updatedAt || 0) : 0;
         } catch (err) {
           if (isQuotaOrNetworkError(err)) {
@@ -3924,8 +4001,7 @@ export async function fetchInventorySmart(
             setCachedInventory(mergedHub, Date.now(), slug);
             return { items: mergedHub, fromCache: false, readsUsed: 0, quotaExceeded: false };
           }
-          const cachedSync = await getDocFromCache(syncRef).catch(() => null);
-          remoteTs = cachedSync && cachedSync.exists() ? Number(cachedSync.data()?.updatedAt || 0) : 0;
+          remoteTs = 0;
         }
       }
 
@@ -3936,7 +4012,7 @@ export async function fetchInventorySmart(
         return { items: merged, fromCache: true, readsUsed: 1 };
       }
 
-      // Fast delta pull on mobile/Android: fetch only products updated since localTs instead of re-downloading 105MB!
+      // Fast delta pull on mobile/PC: fetch only products updated since localTs
       if (combinedLocal.length > 0 && localTs > 0 && remoteTs > localTs) {
         const delta = await fetchInventoryDeltaFromCloud(localTs - 15_000, slug);
         if (delta && !delta.needsFullRefresh && (delta.items.length > 0 || recentDeletedCode)) {
@@ -3953,9 +4029,7 @@ export async function fetchInventorySmart(
       }
     }
 
-    const snapshot = forceRefresh
-      ? await getDocsFromServer(scopedQuery).catch(() => getDocs(scopedQuery))
-      : await getDocs(scopedQuery);
+    const snapshot = await getDocs(scopedQuery);
 
     const serverCodeSet = new Set<string>();
     snapshot.forEach((docSnap: any) => {
@@ -3971,36 +4045,10 @@ export async function fetchInventorySmart(
     });
 
     const fsItems = parseInventorySnapshotDocs(snapshot, slug, true);
-    // Merge Firestore items with Backend Hub items so both sources stay 100% unified
     const syncedWithHub = (await syncInventoryWithBackendHub(fsItems, slug)) || fsItems;
     const finalItems = applyPendingMutationsToInventory(syncedWithHub, slug, true);
 
     if (forceRefresh) {
-      const mut = getPendingMutations(slug);
-      const explicitDel = new Set((mut.explicitDeletedCodes || []).map((c) => c.toLowerCase()));
-      const delSet = new Set(mut.deletedCodes.map((c) => c.toLowerCase()));
-      const missingInCloud: string[] = [];
-
-      for (const item of finalItems) {
-        const codeKey = (item.code || '').trim().toLowerCase();
-        if (
-          codeKey &&
-          !serverCodeSet.has(codeKey) &&
-          !explicitDel.has(codeKey) &&
-          !delSet.has(codeKey) &&
-          !AUTO_GENERATED_SKU_REGEX.test(item.code || codeKey)
-        ) {
-          mut.upserts[codeKey] = item;
-          missingInCloud.push(codeKey);
-        }
-      }
-
-      if (missingInCloud.length > 0) {
-        mut.unsyncedCodes = Array.from(new Set([...(mut.unsyncedCodes || []), ...missingInCloud]));
-        savePendingMutations(mut, slug);
-        await flushPendingInventoryToFirestore(slug);
-      }
-
       const syncedCodes = Array.from(serverCodeSet);
       if (syncedCodes.length > 0) {
         markProductsSyncedToCloud(syncedCodes, slug);
@@ -4009,10 +4057,6 @@ export async function fetchInventorySmart(
 
     const effectiveTs = Date.now();
     setCachedInventory(finalItems, effectiveTs, slug);
-
-    if (!forceRefresh && remoteTs === 0) {
-      await setDoc(syncRef, { storeName: `Sync ${slug}`, updatedAt: effectiveTs }, { merge: true }).catch(() => {});
-    }
 
     return { items: finalItems, fromCache: false, readsUsed: finalItems.length + (forceRefresh ? 0 : 1) };
   } catch (error) {
@@ -4030,87 +4074,18 @@ export async function fetchInventorySmart(
       };
     }
 
-    try {
-      const cacheSnap = await getDocsFromCache(scopedQuery);
-      if (!cacheSnap.empty) {
-        const itemsFromFsCache = parseInventorySnapshotDocs(cacheSnap, slug, false);
-        if (itemsFromFsCache.length > 0) {
-          const syncedCache = (await syncInventoryWithBackendHub(itemsFromFsCache, slug)) || itemsFromFsCache;
-          setCachedInventory(syncedCache, Date.now(), slug);
-          return {
-            items: syncedCache,
-            fromCache: !hubItems,
-            readsUsed: 0,
-            quotaExceeded: quotaHit && !hubItems,
-          };
-        }
-      }
-    } catch {}
-
-    const pendingOnly = applyPendingMutationsToInventory([], slug, false);
-    if (pendingOnly.length > 0) {
-      const syncedPending = (await syncInventoryWithBackendHub(pendingOnly, slug)) || pendingOnly;
-      setCachedInventory(syncedPending, Date.now(), slug);
-      return {
-        items: syncedPending,
-        fromCache: !hubItems,
-        readsUsed: 0,
-        quotaExceeded: quotaHit && !hubItems,
-      };
-    }
-
     return { items: [], fromCache: true, readsUsed: 0, quotaExceeded: quotaHit && !hubItems };
   }
 }
 
-// ----------------- REAL-TIME INVENTORY -----------------
+// ----------------- REAL-TIME INVENTORY (DRIVEN BY EXPRESS SSE + FAST REST DELTA) -----------------
 
 export function subscribeToInventory(
-  onData: (items: Product[]) => void,
-  onError?: (err: any) => void,
-  companyId = getActiveCompanyId()
+  _onData: (items: Product[]) => void,
+  _onError?: (err: any) => void,
+  _companyId = getActiveCompanyId()
 ) {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : resolveCompanySlugFromInput(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    return () => {};
-  }
-  const scopedQuery = getScopedInventoryQuery(slug);
-  return onSnapshot(
-    scopedQuery,
-    (snapshot) => {
-      const isFromServer = !snapshot.metadata?.fromCache;
-      const items = parseInventorySnapshotDocs(snapshot, slug, isFromServer);
-      setCachedInventory(items, undefined, slug);
-      onData(items);
-      if (isFromServer) {
-        syncInventoryWithBackendHub(items, slug)
-          .then((hubItems) => {
-            if (hubItems && hubItems.length > 0) {
-              const cleanHub = applyPendingMutationsToInventory(hubItems, slug, true);
-              setCachedInventory(cleanHub, undefined, slug);
-              onData(cleanHub);
-            }
-          })
-          .catch(() => {});
-      }
-    },
-    async (error) => {
-      isQuotaOrNetworkError(error);
-      if (onError) onError(error);
-      const idbItems = await loadInventoryFromIndexedDB(slug);
-      const lsItems = getCachedInventory(slug);
-      const base = idbItems && idbItems.length > 0 ? idbItems : lsItems || [];
-      const hubSynced = await syncInventoryWithBackendHub(base, slug);
-      if (hubSynced && hubSynced.length > 0) {
-        setCachedInventory(hubSynced, undefined, slug);
-        onData(hubSynced);
-        return;
-      }
-      if (base.length > 0) {
-        onData(base);
-      }
-    }
-  );
+  return () => {};
 }
 
 export async function saveProductToFirestore(
@@ -4423,9 +4398,7 @@ export async function fetchSuppliersOnce(
 
   const scopedQuery = getScopedCollectionQuery('suppliers', slug);
   try {
-    const snapshot = forceRefresh
-      ? await getDocsFromServer(scopedQuery).catch(() => getDocs(scopedQuery))
-      : await getDocs(scopedQuery);
+    const snapshot = await getDocs(scopedQuery);
     const suppliers: Supplier[] = [];
     snapshot.forEach((docSnap) => {
       const data = docSnap.data();
@@ -4456,39 +4429,11 @@ export async function fetchSuppliersOnce(
 }
 
 export function subscribeToSuppliers(
-  onData: (suppliers: Supplier[]) => void,
-  onError?: (err: any) => void,
-  companyId = getActiveCompanyId()
+  _onData: (suppliers: Supplier[]) => void,
+  _onError?: (err: any) => void,
+  _companyId = getActiveCompanyId()
 ) {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  const scopedQuery = getScopedCollectionQuery('suppliers', slug);
-  return onSnapshot(
-    scopedQuery,
-    (snapshot) => {
-      const suppliers: Supplier[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (!belongsToCompany(data.companyId, slug, docSnap.id)) return;
-        suppliers.push({
-          id: docSnap.id,
-          companyId: data.companyId || slug,
-          name: (data.name || '').trim(),
-          contact: data.contact || '',
-          phone: data.phone || '',
-          email: data.email || '',
-          address: data.address || '',
-        });
-      });
-      suppliers.sort((a, b) => a.name.localeCompare(b.name));
-      setCachedSuppliers(suppliers, slug);
-      onData(suppliers);
-    },
-    (error) => {
-      if (onError) onError(error);
-      const cached = getCachedSuppliers(slug);
-      if (cached) onData(cached);
-    }
-  );
+  return () => {};
 }
 
 export async function saveSupplierToFirestore(
@@ -4612,12 +4557,6 @@ export async function fetchAuditHistoryOnce(
       fsRecords = parseDocs(snapshot);
     } catch (error) {
       isQuotaOrNetworkError(error);
-      try {
-        const cacheSnap = await getDocsFromCache(scopedQuery);
-        if (!cacheSnap.empty) {
-          fsRecords = parseDocs(cacheSnap);
-        }
-      } catch {}
     }
   }
 
@@ -4632,50 +4571,11 @@ export async function fetchAuditHistoryOnce(
 }
 
 export function subscribeToAuditHistory(
-  onData: (records: AuditHistoryRecord[]) => void,
-  onError?: (err: any) => void,
-  companyId = getActiveCompanyId()
+  _onData: (records: AuditHistoryRecord[]) => void,
+  _onError?: (err: any) => void,
+  _companyId = getActiveCompanyId()
 ) {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    fetchAuditHistoryOnce(false, slug).then(onData).catch(() => {});
-    return () => {};
-  }
-  const scopedQuery = getScopedCollectionQuery('audit_history', slug);
-  return onSnapshot(
-    scopedQuery,
-    (snapshot) => {
-      const records: AuditHistoryRecord[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (!belongsToCompany(data.companyId, slug, docSnap.id)) return;
-        records.push({
-          id: docSnap.id,
-          companyId: data.companyId || slug,
-          date: data.date || '',
-          timestamp: Number(data.timestamp) || Date.now(),
-          match: Number(data.match) || 0,
-          missing: Number(data.missing) || 0,
-          extra: Number(data.extra) || 0,
-          netImpact: Number(data.netImpact) || 0,
-          totalItems: Number(data.totalItems) || 0,
-          scope: data.scope || undefined,
-        });
-      });
-      const cached = getCachedAuditHistory(slug) || [];
-      const merged = mergeAuditHistoryUnion(cached, records);
-      setCachedAuditHistory(merged, slug);
-      if (!snapshot.metadata?.fromCache && records.length > 0) {
-        syncCollectionsWithBackendHub({ auditHistory: records }, slug).catch(() => {});
-      }
-      onData(merged);
-    },
-    (error) => {
-      isQuotaOrNetworkError(error);
-      if (onError) onError(error);
-      fetchAuditHistoryOnce(false, slug).then(onData).catch(() => {});
-    }
-  );
+  return () => {};
 }
 
 export async function applyAuditChangesToFirestore(
@@ -4855,12 +4755,12 @@ export async function pingFirestore(): Promise<{ ok: boolean; latencyMs: number;
   try {
     // Overwrite without { merge: true } so only ['ping'] exists and matches firestore.rules strictly
     await withTimeout(setDoc(testDocRef, { ping: Date.now() }));
-    await withTimeout(getDocFromServer(testDocRef));
+    await withTimeout(getDoc(testDocRef));
     return { ok: true, latencyMs: Date.now() - start };
   } catch (err: any) {
     // Fallback check: verify whether server read works even if write was rejected or throttled
     try {
-      await withTimeout(getDocFromServer(testDocRef));
+      await withTimeout(getDoc(testDocRef));
       return { ok: true, latencyMs: Date.now() - start };
     } catch (readErr: any) {
       const rawMsg = readErr?.message || err?.message || String(err);
@@ -5279,131 +5179,11 @@ export async function fetchStoreSettingsOnce(companyId = getActiveCompanyId()): 
 }
 
 export function subscribeToStoreSettings(
-  onData: (settings: StoreSettings) => void,
-  onError?: (err: any) => void,
-  companyId = getActiveCompanyId()
+  _onData: (settings: StoreSettings) => void,
+  _onError?: (err: any) => void,
+  _companyId = getActiveCompanyId()
 ) {
-  const slug = normalizeCompanySlug(companyId);
-  const docRef = doc(db, 'settings', getStoreProfileDocId(slug));
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      const currentCached = getCachedStoreSettings(slug);
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        const snapTs = Number(data.updatedAt) || 0;
-        const cachedTs = Number(currentCached?.updatedAt) || 0;
-
-        // Do not let an older cached Firestore snapshot overwrite a newer local/hub save
-        if (currentCached && cachedTs > snapTs) {
-          onData(currentCached);
-          return;
-        }
-
-        const rawLogo = data.logoUrl !== undefined ? data.logoUrl : slug === 'gosen' ? '/store-logo.jpg' : '';
-        const safeLogo = slug !== 'gosen' && rawLogo === '/store-logo.jpg' ? '' : rawLogo;
-        const isOnlineSalesEnabled =
-          data.enableOnlineSales !== undefined
-            ? Boolean(data.enableOnlineSales)
-            : Array.isArray(data.allowedModules) && data.allowedModules.length > 0
-            ? data.allowedModules.includes('online-sales')
-            : true;
-        const isRestaurantEnabled =
-          data.enableRestaurantModule !== undefined
-            ? Boolean(data.enableRestaurantModule)
-            : true;
-        const isRechargesEnabled =
-          data.enableRechargesModule !== undefined
-            ? Boolean(data.enableRechargesModule)
-            : true;
-        const effectiveAllowedModules: ActiveTab[] = resolveCompanyAllowedModules(
-          data.allowedModules,
-          {
-            enableOnlineSales: isOnlineSalesEnabled,
-            enableRestaurantModule: isRestaurantEnabled,
-            enableRechargesModule: isRechargesEnabled,
-          }
-        );
-
-        const parsedBanks =
-          data.bankAccounts !== undefined
-            ? sanitizeStoreBankAccountsList(data.bankAccounts)
-            : sanitizeStoreBankAccountsList(currentCached?.bankAccounts);
-
-        const parsedLocations =
-          data.storeLocations !== undefined
-            ? sanitizeStoreLocationsList(data.storeLocations)
-            : sanitizeStoreLocationsList(currentCached?.storeLocations);
-
-        const parsedInvoiceTemplate =
-          data.invoiceTemplate !== undefined
-            ? sanitizeInvoiceTemplate(data.invoiceTemplate)
-            : sanitizeInvoiceTemplate(currentCached?.invoiceTemplate);
-
-        const liveSettings: StoreSettings = {
-          companyId: slug,
-          storeName: data.storeName || (slug === 'gosen' ? 'Tienda Gosén' : slug.toUpperCase()),
-          tagline: data.tagline !== undefined ? String(data.tagline) : 'Control de Inventario y Ventas',
-          logoUrl: safeLogo,
-          phone: data.phone || '',
-          address: data.address || '',
-          storeRtn: data.storeRtn || '',
-          defaultPrinterFormat: data.defaultPrinterFormat || '80mm',
-          receiptFooterText:
-            data.receiptFooterText !== undefined
-              ? String(data.receiptFooterText)
-              : '¡Gracias por su compra! Vuelva pronto.',
-          invoiceTemplate: parsedInvoiceTemplate,
-          accessPassword: data.accessPassword || (slug === 'gosen' ? 'GOSEN2026' : 'ADMIN2026'),
-          whatsappOrderPhone: data.whatsappOrderPhone || '',
-          catalogWelcomeMsg: data.catalogWelcomeMsg || '',
-          showLocationsInCatalog: data.showLocationsInCatalog !== undefined ? Boolean(data.showLocationsInCatalog) : true,
-          storeLocations: parsedLocations,
-          bankAccounts: parsedBanks,
-          catalogAccentColor: data.catalogAccentColor || currentCached?.catalogAccentColor || '',
-          catalogHeaderBg: data.catalogHeaderBg || currentCached?.catalogHeaderBg || '',
-          allowedModules: effectiveAllowedModules,
-          enableDeliveryDvolada:
-            data.enableDeliveryDvolada !== undefined
-              ? Boolean(data.enableDeliveryDvolada)
-              : slug === 'gosen',
-          enableOnlineSales: isOnlineSalesEnabled,
-          enableRestaurantModule: isRestaurantEnabled,
-          enableRechargesModule: isRechargesEnabled,
-          enableCreditContract:
-            data.enableCreditContract !== undefined
-              ? Boolean(data.enableCreditContract)
-              : slug === 'gosen' || isGyGAlias(slug),
-          enableDigitalSignature:
-            data.enableDigitalSignature !== undefined
-              ? Boolean(data.enableDigitalSignature)
-              : data.enableCreditContract !== undefined
-              ? Boolean(data.enableCreditContract)
-              : slug === 'gosen' || isGyGAlias(slug),
-          enableWarrantyModule:
-            data.enableWarrantyModule !== undefined
-              ? Boolean(data.enableWarrantyModule)
-              : slug === 'gosen' || isGyGAlias(slug),
-          enableCreditCalculator:
-            data.enableCreditCalculator !== undefined
-              ? Boolean(data.enableCreditCalculator)
-              : false,
-          maxProducts: Math.max(0, Number(data.maxProducts) || 0),
-          maxUsers: Math.max(0, Number(data.maxUsers) || 0),
-          updatedAt: snapTs || Date.now(),
-        };
-        setCachedStoreSettings(liveSettings, slug);
-        onData(liveSettings);
-      } else {
-        onData(currentCached || getDefaultStoreSettingsForCompany(slug));
-      }
-    },
-    (error) => {
-      if (onError) onError(error);
-      const cached = getCachedStoreSettings(slug);
-      onData(cached || getDefaultStoreSettingsForCompany(slug));
-    }
-  );
+  return () => {};
 }
 
 export async function saveStoreSettingsToFirestore(
@@ -5877,35 +5657,6 @@ function mergeSaleRecordsWithCache(
   return { merged, missingOnServer };
 }
 
-async function recoverUnsyncedSalesToFirestore(missingSales: SaleRecord[], slug: string): Promise<void> {
-  if (!missingSales.length || isFirestoreQuotaExhausted()) return;
-  for (const sale of missingSales) {
-    if (!sale?.id || recoveredSalesInFlight.has(sale.id)) continue;
-    recoveredSalesInFlight.add(sale.id);
-    try {
-      const { id, ...rest } = sale;
-      const saleRef = doc(db, 'sales', id);
-      await setDoc(
-        saleRef,
-        stripUndefinedDeep({
-          ...rest,
-          companyId: sale.companyId || slug,
-          saleNumber: String(sale.saleNumber || `VTA-${id.slice(-6)}`).slice(0, 50),
-          timestamp: Number(sale.timestamp) || Date.now(),
-          date: String(sale.date || new Date().toLocaleString()).slice(0, 100),
-          items: Array.isArray(sale.items) ? sale.items : [],
-          total: Number(sale.total) || 0,
-          status: sale.status === 'cancelled' ? 'cancelled' : 'completed',
-        }),
-        { merge: true }
-      );
-    } catch (err) {
-      recoveredSalesInFlight.delete(sale.id);
-      if (isQuotaOrNetworkError(err)) break;
-    }
-  }
-}
-
 function mergePurchaseRecordsWithCache(
   serverRecords: PurchaseInvoice[],
   cachedRecords: PurchaseInvoice[] | null | undefined,
@@ -5935,42 +5686,8 @@ function mergePurchaseRecordsWithCache(
   return { merged, missingOnServer };
 }
 
-async function recoverUnsyncedPurchasesToFirestore(
-  missingPurchases: PurchaseInvoice[],
-  slug: string
-): Promise<void> {
-  if (!missingPurchases.length || isFirestoreQuotaExhausted()) return;
-  for (const purchase of missingPurchases) {
-    if (!purchase?.id || recoveredPurchasesInFlight.has(purchase.id)) continue;
-    recoveredPurchasesInFlight.add(purchase.id);
-    try {
-      const { id, ...rest } = purchase;
-      const purchaseRef = doc(db, 'purchases', id);
-      await setDoc(
-        purchaseRef,
-        stripUndefinedDeep({
-          ...rest,
-          companyId: purchase.companyId || slug,
-          invoiceNumber: String(purchase.invoiceNumber || `FAC-${id.slice(-6)}`).slice(0, 100),
-          supplierId: String(purchase.supplierId || 'sup_default').slice(0, 128),
-          supplierName: String(purchase.supplierName || 'Proveedor').slice(0, 200),
-          date: String(purchase.date || new Date().toLocaleDateString()).slice(0, 100),
-          timestamp: Number(purchase.timestamp) || Date.now(),
-          items: Array.isArray(purchase.items) ? purchase.items : [],
-          total: Number(purchase.total) || 0,
-          status: purchase.status === 'cancelled' ? 'cancelled' : 'completed',
-        }),
-        { merge: true }
-      );
-    } catch (err) {
-      recoveredPurchasesInFlight.delete(purchase.id);
-      if (isQuotaOrNetworkError(err)) break;
-    }
-  }
-}
-
 export async function fetchSalesOnce(
-  forceRefresh = false,
+  _forceRefresh = false,
   companyId = getActiveCompanyId()
 ): Promise<SaleRecord[]> {
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
@@ -5993,18 +5710,13 @@ export async function fetchSalesOnce(
 
   const scopedQuery = getScopedCollectionQuery('sales', slug);
   try {
-    const snapshot = forceRefresh
-      ? await getDocsFromServer(scopedQuery).catch(() => getDocs(scopedQuery))
-      : await getDocs(scopedQuery);
+    const snapshot = await getDocs(scopedQuery);
     const records = parseSaleDocsFromSnapshot(snapshot, slug);
-    const { merged: combinedWithLocal, missingOnServer } = mergeSaleRecordsWithCache(
+    const { merged: combinedWithLocal } = mergeSaleRecordsWithCache(
       records,
       baseSales,
       slug
     );
-    if (missingOnServer.length > 0) {
-      recoverUnsyncedSalesToFirestore(missingOnServer, slug).catch(() => {});
-    }
     const mergedHub = await syncCollectionsWithBackendHub({ sales: combinedWithLocal }, slug);
     const finalSales =
       mergedHub?.sales && mergedHub.sales.length > 0
@@ -6023,40 +5735,11 @@ export async function fetchSalesOnce(
 }
 
 export function subscribeToSales(
-  onData: (sales: SaleRecord[]) => void,
-  onError?: (err: any) => void,
-  companyId = getActiveCompanyId()
+  _onData: (sales: SaleRecord[]) => void,
+  _onError?: (err: any) => void,
+  _companyId = getActiveCompanyId()
 ) {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    return () => {};
-  }
-  const scopedQuery = getScopedCollectionQuery('sales', slug);
-  return onSnapshot(
-    scopedQuery,
-    (snapshot) => {
-      const serverRecords = parseSaleDocsFromSnapshot(snapshot, slug);
-      const isFromServer = !snapshot.metadata?.fromCache;
-      const cached = getCachedSales(slug) || [];
-      const { merged, missingOnServer } = mergeSaleRecordsWithCache(serverRecords, cached, slug);
-      setCachedSales(merged, slug);
-      if (isFromServer && missingOnServer.length > 0) {
-        recoverUnsyncedSalesToFirestore(missingOnServer, slug).catch(() => {});
-      }
-      if (isFromServer) {
-        syncCollectionsWithBackendHub({ sales: serverRecords }, slug).catch(() => {});
-      }
-      onData(merged);
-    },
-    async (error) => {
-      isQuotaOrNetworkError(error);
-      if (onError) onError(error);
-      const cached = getCachedSales(slug);
-      if (cached) {
-        onData(cached);
-      }
-    }
-  );
+  return () => {};
 }
 
 export function findMatchingInventoryProductForSaleItem(
@@ -6427,15 +6110,21 @@ export async function recordSaleInFirestore(
         )
       : Promise.resolve();
 
-  // Save sale document & inventory batch to Firestore in parallel with mobile-safe 5s timeout
+  // Save sale document & inventory batch to Firestore in parallel with mobile-safe 5s timeout + direct HTTPS REST fallback
   const firestoreSalePromise = (async () => {
     if (isFirestoreQuotaExhausted()) return;
     try {
       await withFirestoreTimeout(setDoc(saleRef, stripUndefinedDeep(payload)), 5000);
-      touchCloudSyncStamp('sales', slug).catch(() => {});
+      await touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
+      // Direct HTTPS REST fallback if Firestore Lite SDK write fails transiently
+      const restOk = await writeSaleDocViaFirestoreRest(createdRecord, slug, payload.updatedAt);
+      if (restOk) {
+        await touchCloudSyncStamp('sales', slug).catch(() => {});
+        return;
+      }
       if (isQuotaOrNetworkError(error)) {
-        console.warn('Sale saved in local cache & hub; cloud sync continuing in background:', error);
+        console.warn('Sale saved via hub; cloud write could not reach Firestore:', error);
       } else {
         handleFirestoreError(error, OperationType.WRITE, `sales/${saleId}`);
       }
@@ -6546,10 +6235,15 @@ export async function recordCreditPaymentInFirestore(
         ),
         5000
       );
-      touchCloudSyncStamp('sales', slug).catch(() => {});
+      await touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
+      const restOk = await writeSaleDocViaFirestoreRest(updatedSale, slug, nowTs);
+      if (restOk) {
+        await touchCloudSyncStamp('sales', slug).catch(() => {});
+        return;
+      }
       if (isQuotaOrNetworkError(error)) {
-        console.warn('Credit payment saved in local cache & hub; cloud sync deferred:', error);
+        console.warn('Credit payment saved via hub; cloud write could not reach Firestore:', error);
       } else {
         handleFirestoreError(error, OperationType.UPDATE, `sales/${sale.id}`);
       }
@@ -6732,10 +6426,15 @@ export async function updateSaleInFirestore(
     if (isFirestoreQuotaExhausted()) return;
     try {
       await withFirestoreTimeout(setDoc(saleRef, stripUndefinedDeep(payload), { merge: true }), 5000);
-      touchCloudSyncStamp('sales', slug).catch(() => {});
+      await touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
+      const restOk = await writeSaleDocViaFirestoreRest(finalEditedRecord, slug, payload.updatedAt);
+      if (restOk) {
+        await touchCloudSyncStamp('sales', slug).catch(() => {});
+        return;
+      }
       if (isQuotaOrNetworkError(error)) {
-        console.warn('Sale update saved in local cache & hub; cloud sync deferred:', error);
+        console.warn('Sale update saved via hub; cloud write could not reach Firestore:', error);
       } else {
         handleFirestoreError(error, OperationType.UPDATE, `sales/${originalSale.id}`);
       }
@@ -6917,10 +6616,15 @@ export async function cancelSaleInFirestore(
         ),
         5000
       );
-      touchCloudSyncStamp('sales', slug).catch(() => {});
+      await touchCloudSyncStamp('sales', slug).catch(() => {});
     } catch (error) {
+      const restOk = await writeSaleDocViaFirestoreRest(cancelledRecord, slug, nowTs);
+      if (restOk) {
+        await touchCloudSyncStamp('sales', slug).catch(() => {});
+        return;
+      }
       if (isQuotaOrNetworkError(error)) {
-        console.warn('Sale cancellation saved in local cache & hub; cloud sync deferred:', error);
+        console.warn('Sale cancellation saved via hub; cloud write could not reach Firestore:', error);
       } else {
         handleFirestoreError(error, OperationType.UPDATE, `sales/${sale.id}`);
       }
@@ -7363,18 +7067,13 @@ export async function fetchPurchasesOnce(
 
   const scopedQuery = getScopedCollectionQuery('purchases', slug);
   try {
-    const snapshot = forceRefresh
-      ? await getDocsFromServer(scopedQuery).catch(() => getDocs(scopedQuery))
-      : await getDocs(scopedQuery);
+    const snapshot = await getDocs(scopedQuery);
     const records = parsePurchaseDocsFromSnapshot(snapshot, slug);
-    const { merged: combinedWithLocal, missingOnServer } = mergePurchaseRecordsWithCache(
+    const { merged: combinedWithLocal } = mergePurchaseRecordsWithCache(
       records,
       basePurchases,
       slug
     );
-    if (missingOnServer.length > 0) {
-      recoverUnsyncedPurchasesToFirestore(missingOnServer, slug).catch(() => {});
-    }
     const mergedHub = await syncCollectionsWithBackendHub({ purchases: combinedWithLocal }, slug);
     const finalPurchases =
       mergedHub?.purchases && mergedHub.purchases.length > 0
@@ -7393,37 +7092,11 @@ export async function fetchPurchasesOnce(
 }
 
 export function subscribeToPurchases(
-  onData: (purchases: PurchaseInvoice[]) => void,
-  onError?: (err: any) => void,
-  companyId = getActiveCompanyId()
+  _onData: (purchases: PurchaseInvoice[]) => void,
+  _onError?: (err: any) => void,
+  _companyId = getActiveCompanyId()
 ) {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    return () => {};
-  }
-  const scopedQuery = getScopedCollectionQuery('purchases', slug);
-  return onSnapshot(
-    scopedQuery,
-    (snapshot) => {
-      const serverRecords = parsePurchaseDocsFromSnapshot(snapshot, slug);
-      const cached = getCachedPurchases(slug) || [];
-      const { merged, missingOnServer } = mergePurchaseRecordsWithCache(serverRecords, cached, slug);
-      setCachedPurchases(merged, slug);
-      if (missingOnServer.length > 0) {
-        recoverUnsyncedPurchasesToFirestore(missingOnServer, slug).catch(() => {});
-      }
-      syncCollectionsWithBackendHub({ purchases: merged }, slug).catch(() => {});
-      onData(merged);
-    },
-    async (error) => {
-      isQuotaOrNetworkError(error);
-      if (onError) onError(error);
-      const cached = getCachedPurchases(slug);
-      if (cached) {
-        onData(cached);
-      }
-    }
-  );
+  return () => {};
 }
 
 export async function recordPurchaseInFirestore(
@@ -7936,48 +7609,11 @@ export async function fetchUsersOnce(
 }
 
 export function subscribeToUsers(
-  onData: (users: UserAccount[]) => void,
-  onError?: (err: any) => void,
-  companyId = getActiveCompanyId()
+  _onData: (users: UserAccount[]) => void,
+  _onError?: (err: any) => void,
+  _companyId = getActiveCompanyId()
 ) {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    const cached = getCachedUsers(slug);
-    if (cached) onData(cached);
-    return () => {};
-  }
-  const scopedQuery = getScopedCollectionQuery('users', slug);
-  return onSnapshot(
-    scopedQuery,
-    (snapshot) => {
-      const records: UserAccount[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (!belongsToCompany(data.companyId, slug, docSnap.id)) return;
-        records.push(sanitizeUserAccountDoc(data, slug, docSnap.id));
-      });
-      const cached = getCachedUsers(slug) || [];
-      const map = new Map<string, UserAccount>();
-      for (const u of [...cached, ...records]) {
-        if (u && u.username) {
-          map.set(u.username.toLowerCase(), sanitizeUserAccountDoc(u, slug, u.id));
-        }
-      }
-      const merged = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-      setCachedUsers(merged, slug);
-      if (merged.length > 0) {
-        syncCollectionsWithBackendHub({ users: merged }, slug).catch(() => {});
-      }
-      onData(merged);
-    },
-    (error) => {
-      isQuotaOrNetworkError(error);
-      console.warn('Users real-time subscription warning:', error);
-      if (onError) onError(error);
-      const cached = getCachedUsers(slug);
-      if (cached) onData(cached);
-    }
-  );
+  return () => {};
 }
 
 export async function saveUserToFirestore(
@@ -8197,43 +7833,17 @@ export function subscribeToActivityLogs(
   companyId = getActiveCompanyId()
 ) {
   const slug = normalizeCompanySlug(companyId);
-  const collRef = collection(db, 'activity_logs');
-  return onSnapshot(
-    collRef,
-    (snapshot) => {
-      const records: ActivityLogRecord[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (!belongsToCompany(data.companyId, slug)) return;
-        const uName = String(data.userName || 'Usuario');
-        const lowerName = uName.trim().toLowerCase();
-        if (
-          lowerName.includes('administrador saas') ||
-          lowerName.includes('admin saas') ||
-          lowerName.includes('superadmin')
-        ) {
-          return;
-        }
-        records.push({
-          id: docSnap.id,
-          companyId: data.companyId || 'gosen',
-          timestamp: Number(data.timestamp) || Date.now(),
-          date: data.date || new Date().toLocaleString('es-HN'),
-          userName: uName,
-          userRole: data.userRole === 'admin' ? 'admin' : 'collaborator',
-          action: data.action || '',
-          module: data.module || 'sales',
-          details: data.details || '',
-        });
-      });
-      records.sort((a, b) => b.timestamp - a.timestamp);
-      onData(records);
-    },
-    (error) => {
-      console.warn('Activity logs real-time subscription warning:', error);
-      if (onError) onError(error);
-    }
-  );
+  let active = true;
+  fetchActivityLogsOnce(slug)
+    .then((logs) => {
+      if (active) onData(logs);
+    })
+    .catch((err) => {
+      if (active && onError) onError(err);
+    });
+  return () => {
+    active = false;
+  };
 }
 
 export async function logActivityInFirestore(
@@ -8472,37 +8082,9 @@ export async function fetchCompaniesOnce(_forceRefresh = false): Promise<Company
 }
 
 export function subscribeToCompaniesRealtime(
-  onData: (companies: CompanyTenant[]) => void
+  _onData: (companies: CompanyTenant[]) => void
 ): () => void {
-  try {
-    return onSnapshot(
-      collection(db, 'companies'),
-      (snapshot) => {
-        const map = new Map<string, CompanyTenant>();
-        map.set('gosen', { ...DEFAULT_GOSEN_COMPANY });
-
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          const slug = normalizeCompanySlug(data.slug || docSnap.id);
-          map.set(slug, sanitizeCompanyDoc(slug, data));
-        });
-
-        const list = Array.from(map.values()).sort((a, b) => {
-          if (a.slug === 'gosen') return -1;
-          if (b.slug === 'gosen') return 1;
-          return b.createdAt - a.createdAt;
-        });
-
-        setCachedCompanies(list);
-        onData(list);
-      },
-      (err) => {
-        console.warn('Companies realtime listener warning:', err);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return () => {};
 }
 
 export async function saveCompanyToFirestore(company: CompanyTenant): Promise<CompanyTenant> {
@@ -8811,26 +8393,9 @@ export async function fetchSaaSGlobalConfigOnce(): Promise<SaaSGlobalConfig> {
 }
 
 export function subscribeToSaaSGlobalConfig(
-  onData: (config: SaaSGlobalConfig) => void
+  _onData: (config: SaaSGlobalConfig) => void
 ): () => void {
-  try {
-    const docRef = doc(db, 'settings', 'saas_global_config');
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
-          const cfg = sanitizeSaaSGlobalDoc(snap.data());
-          setCachedSaaSGlobalConfig(cfg);
-          onData(cfg);
-        }
-      },
-      (err) => {
-        console.warn('SaaS global config realtime listener warning:', err);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return () => {};
 }
 
 export async function saveSaaSGlobalConfigToFirestore(
@@ -8942,26 +8507,15 @@ export async function fetchSaaSDemoRequestsOnce(): Promise<SaaSDemoRequest[]> {
 export function subscribeToSaaSDemoRequests(
   onData: (requests: SaaSDemoRequest[]) => void
 ): () => void {
-  try {
-    const docRef = doc(db, 'settings', 'saas_demo_requests');
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
-          const list = sanitizeSaaSDemoRequestsDoc(snap.data());
-          setCachedSaaSDemoRequests(list);
-          onData(list);
-        } else {
-          onData(getCachedSaaSDemoRequests());
-        }
-      },
-      (err) => {
-        console.warn('SaaS demo requests listener warning:', err);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  let active = true;
+  fetchSaaSDemoRequestsOnce()
+    .then((list) => {
+      if (active) onData(list);
+    })
+    .catch(() => {});
+  return () => {
+    active = false;
+  };
 }
 
 async function persistSaaSDemoRequestsList(list: SaaSDemoRequest[]): Promise<SaaSDemoRequest[]> {
@@ -9742,42 +9296,10 @@ export async function fetchPOSFinanceDataOnce(
 }
 
 export function subscribeToPOSFinanceData(
-  onData: (data: POSFinanceStoreData) => void,
-  companyId = getActiveCompanyId()
+  _onData: (data: POSFinanceStoreData) => void,
+  _companyId = getActiveCompanyId()
 ): () => void {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    fetchPOSFinanceDataOnce(slug).then(onData).catch(() => {});
-    return () => {};
-  }
-  try {
-    const docRef = doc(db, 'settings', getPOSFinanceDocId(slug));
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
-          const parsed = sanitizePOSFinanceDoc(slug, snap.data());
-          const isFromServer = !snap.metadata?.fromCache;
-          const cached = getCachedPOSFinanceData(slug);
-          const merged = mergePOSFinanceObjects(slug, cached, parsed);
-          setCachedPOSFinanceData(merged, slug);
-          if (isFromServer) {
-            syncCollectionsWithBackendHub({ posFinance: parsed }, slug).catch(() => {});
-          }
-          onData(merged);
-        } else {
-          fetchPOSFinanceDataOnce(slug).then(onData).catch(() => {});
-        }
-      },
-      (err) => {
-        isQuotaOrNetworkError(err);
-        console.warn('POS finance listener warning:', err);
-        fetchPOSFinanceDataOnce(slug).then(onData).catch(() => {});
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return () => {};
 }
 
 export async function savePOSFinanceDataToFirestore(
@@ -10196,35 +9718,10 @@ export async function fetchStoreWarehousesOnce(
 }
 
 export function subscribeToStoreWarehouses(
-  onData: (data: StoreWarehousesData) => void,
-  companyId = getActiveCompanyId()
+  _onData: (data: StoreWarehousesData) => void,
+  _companyId = getActiveCompanyId()
 ): () => void {
-  const slug = normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    return () => {};
-  }
-  try {
-    const docRef = doc(db, 'settings', getWarehousesDocId(slug));
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
-          const parsed = sanitizeWarehousesDoc(slug, snap.data());
-          setCachedStoreWarehouses(parsed, slug);
-          syncCollectionsWithBackendHub({ warehouses: parsed }, slug).catch(() => {});
-          onData(parsed);
-        } else {
-          onData(getCachedStoreWarehouses(slug));
-        }
-      },
-      (err) => {
-        isQuotaOrNetworkError(err);
-        console.warn('Store warehouses listener warning:', err);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return () => {};
 }
 
 export async function saveStoreWarehousesToFirestore(
@@ -10990,39 +10487,10 @@ export async function fetchRestaurantDataOnce(
 }
 
 export function subscribeToRestaurantData(
-  onData: (data: RestaurantStoreData) => void,
-  companyId = getActiveCompanyId()
+  _onData: (data: RestaurantStoreData) => void,
+  _companyId = getActiveCompanyId()
 ): () => void {
-  const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  if (isFirestoreQuotaExhausted()) {
-    fetchRestaurantDataOnce(slug).then(onData).catch(() => {});
-    return () => {};
-  }
-  try {
-    const docRef = doc(db, 'settings', getRestaurantDocId(slug));
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
-          const parsed = sanitizeRestaurantDoc(slug, snap.data());
-          const cached = getCachedRestaurantData(slug);
-          const merged = mergeRestaurantObjects(slug, cached, parsed);
-          setCachedRestaurantData(merged, slug);
-          syncCollectionsWithBackendHub({ restaurant: merged }, slug).catch(() => {});
-          onData(merged);
-        } else {
-          fetchRestaurantDataOnce(slug).then(onData).catch(() => {});
-        }
-      },
-      (err) => {
-        isQuotaOrNetworkError(err);
-        console.warn('Restaurant listener warning:', err);
-        fetchRestaurantDataOnce(slug).then(onData).catch(() => {});
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return () => {};
 }
 
 export async function saveRestaurantDataToFirestore(
@@ -11221,38 +10689,15 @@ export function subscribeToRechargesData(
   companyId = getActiveCompanyId()
 ): () => void {
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
-  onData(getCachedRechargesData(slug));
-
-  if (isFirestoreQuotaExhausted()) {
-    fetchRechargesDataOnce(slug).then(onData).catch(() => {});
-    return () => {};
-  }
-
-  const docRef = doc(db, 'settings', getRechargesDocId(slug));
-  try {
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const incoming = sanitizeRechargesData(snap.data() as Partial<RechargesStoreData>, slug);
-        const cached = getCachedRechargesData(slug);
-        if (incoming.updatedAt >= cached.updatedAt) {
-          setCachedRechargesData(incoming, slug);
-          onData(incoming);
-        }
-      },
-      (err) => {
-        if (isQuotaOrNetworkError(err)) {
-          fetchRechargesDataOnce(slug).then(onData).catch(() => {});
-        } else {
-          console.warn('Recharges realtime listener warning:', err);
-        }
-      }
-    );
-  } catch {
-    fetchRechargesDataOnce(slug).then(onData).catch(() => {});
-    return () => {};
-  }
+  let active = true;
+  fetchRechargesDataOnce(slug)
+    .then((data) => {
+      if (active) onData(data);
+    })
+    .catch(() => {});
+  return () => {
+    active = false;
+  };
 }
 
 export async function saveRechargesDataToFirestore(

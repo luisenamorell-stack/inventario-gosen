@@ -1236,19 +1236,28 @@ const syncDbMemory: ServerSyncDatabase = (() => {
 })();
 
 let saveSyncDbTimer: NodeJS.Timeout | null = null;
+let saveSyncDbInFlight = false;
 function schedulePersistSyncDb(): void {
   if (saveSyncDbTimer) return;
   saveSyncDbTimer = setTimeout(() => {
     saveSyncDbTimer = null;
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      fs.writeFileSync(SYNC_DB_FILE, JSON.stringify(syncDbMemory), 'utf-8');
-    } catch (err) {
-      console.warn('Could not persist cloud_sync_db.json:', err);
+    if (saveSyncDbInFlight) {
+      schedulePersistSyncDb();
+      return;
     }
-  }, 250);
+    saveSyncDbInFlight = true;
+    (async () => {
+      try {
+        await fs.promises.mkdir(DATA_DIR, { recursive: true });
+        const serialized = JSON.stringify(syncDbMemory);
+        await fs.promises.writeFile(SYNC_DB_FILE, serialized, 'utf-8');
+      } catch (err) {
+        console.warn('Could not persist cloud_sync_db.json:', err);
+      } finally {
+        saveSyncDbInFlight = false;
+      }
+    })();
+  }, 2000);
 }
 
 function getTenantStore(companyId?: string): ServerTenantStore {
@@ -1943,8 +1952,8 @@ async function hydrateTenantDataFromFirestoreRest(
   const slug = normalizeServerCompanySlug(targetSlug);
   const now = Date.now();
   const lastAt = hydratedTenantTimestamps.get(slug) || 0;
-  // Throttle normal hydrations to once per 5 minutes unless force=true (e.g. manual reconcile)
-  if (!force && lastAt > 0 && now - lastAt < 5 * 60_000) return;
+  // Re-hydrate from Firestore REST every 45s so sales created on mobile/other instances appear promptly on PC
+  if (!force && lastAt > 0 && now - lastAt < 45_000) return;
 
   const existingPromise = tenantHydrationInFlight.get(slug);
   if (existingPromise) return existingPromise;
@@ -3573,8 +3582,9 @@ app.get('/api/cloud-sync/snapshot', requireAuthSession, async (req, res) => {
     const isAdminOrSa = session.role === 'admin' || session.sa;
     const forceReconcile = String(req.query.reconcile || '') === '1';
 
-    // Ensure this tenant is fully hydrated from Firestore REST before returning any snapshot
-    if (forceReconcile || !hydratedTenantTimestamps.has(slug)) {
+    // Ensure this tenant is freshly hydrated from Firestore REST (at most 45s old) before returning any snapshot
+    const lastHydratedAt = hydratedTenantTimestamps.get(slug) || 0;
+    if (forceReconcile || !lastHydratedAt || Date.now() - lastHydratedAt > 45_000) {
       await hydrateTenantDataFromFirestoreRest(slug, forceReconcile);
     }
 
@@ -4606,27 +4616,22 @@ async function startServer() {
     );
   }
 
-  // Bind port 3000 immediately so the platform health check never times out during cold start
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`StockMaster Server listening on http://0.0.0.0:${port}`);
-    // Pre-hydrate auth credentials AND core tenant collections from Firestore REST in background
-    hydrateAuthFromFirestoreRest(true)
-      .then(() =>
-        Promise.allSettled([
-          hydrateTenantDataFromFirestoreRest('tiendagyg', true),
-          hydrateTenantDataFromFirestoreRest('gosen', true),
-        ])
-      )
-      .catch(() => {});
-  });
+  let viteReady: Promise<void> = Promise.resolve();
 
   if (!isProd) {
-    // In dev, mount Vite middleware asynchronously via readiness promise
+    // In dev, mount Vite middleware asynchronously via readiness promise and ignore .data/ writes
     let viteMiddleware: any = null;
-    const viteReady = (async () => {
+    viteReady = (async () => {
       const { createServer } = await import('vite');
       const vite = await createServer({
-        server: { middlewareMode: true, hmr: false, ws: false },
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+          watch: {
+            ignored: ['**/.data/**', '**/bridge-impresora/**'],
+          },
+        },
         appType: 'spa',
       });
       viteMiddleware = vite.middlewares;
@@ -4666,6 +4671,19 @@ async function startServer() {
       });
     }
   }
+
+  // Bind port 3000 immediately so the platform health check never times out during cold start
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`StockMaster Server listening on http://0.0.0.0:${port}`);
+    // Defer Firestore background pre-hydration until Vite is ready so startup stays fast and low-memory
+    viteReady
+      .then(() => {
+        setTimeout(() => {
+          hydrateAuthFromFirestoreRest(true).catch(() => {});
+        }, isProd ? 500 : 3000);
+      })
+      .catch(() => {});
+  });
 }
 
 startServer().catch((err) => {
