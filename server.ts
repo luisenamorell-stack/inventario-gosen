@@ -563,6 +563,7 @@ app.get('/api/health', (_req, res) => {
 
 // Google Maps Platform Config (ONLY exposes dedicated public browser VITE_GOOGLE_MAPS_API_KEY, never backend server key)
 app.get('/api/maps/config', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const publicBrowserMapsKey = process.env.VITE_GOOGLE_MAPS_API_KEY || '';
   res.json({
     ok: true,

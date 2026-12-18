@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   APIProvider,
   Map as GoogleMap,
@@ -24,7 +26,6 @@ import {
   Tag,
   Banknote,
   FileText,
-  AlertCircle,
   Search,
 } from 'lucide-react';
 import type { CreditAccountControlMeta, SaleRecord } from '../types';
@@ -53,24 +54,33 @@ const DEFAULT_HONDURAS_CENTER = { lat: 14.0723, lng: -87.1921 };
 const BUILD_TIME_GOOGLE_MAPS_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
 let cachedRuntimeMapsKey: string = BUILD_TIME_GOOGLE_MAPS_KEY;
+let hasResolvedRuntimeMapsKey: boolean = Boolean(BUILD_TIME_GOOGLE_MAPS_KEY);
 let inFlightMapsKeyPromise: Promise<string> | null = null;
 
 async function resolveGoogleMapsApiKey(): Promise<string> {
-  if (cachedRuntimeMapsKey) return cachedRuntimeMapsKey;
+  if (hasResolvedRuntimeMapsKey) return cachedRuntimeMapsKey;
   if (!inFlightMapsKeyPromise) {
-    inFlightMapsKeyPromise = fetch('/api/maps/config', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+    inFlightMapsKeyPromise = (async () => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await fetch('/api/maps/config', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) return '';
+        const data = await res.json();
         const key = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
-        if (key) {
-          cachedRuntimeMapsKey = key;
-        }
+        cachedRuntimeMapsKey = key;
         return key;
-      })
-      .catch(() => '')
-      .finally(() => {
+      } catch {
+        return '';
+      } finally {
+        window.clearTimeout(timeoutId);
+        hasResolvedRuntimeMapsKey = true;
         inFlightMapsKeyPromise = null;
-      });
+      }
+    })();
   }
   return inFlightMapsKeyPromise;
 }
@@ -144,6 +154,7 @@ const getShortCustomerName = (rawName?: string): string => {
   return clean.slice(0, 15) + '…';
 };
 
+// ==================== GOOGLE MAPS CAMERA CONTROLLER ====================
 interface MapCameraControllerProps {
   boundsKey: string;
   fitRequestVersion: number;
@@ -161,7 +172,6 @@ const MapCameraController: React.FC<MapCameraControllerProps> = ({
   const coordsRef = useRef(pinnedCoords);
   coordsRef.current = pinnedCoords;
 
-  // Auto-fit map bounds whenever the visible set of pins changes or user requests "Ver todos"
   useEffect(() => {
     if (!map) return;
     const coords = coordsRef.current;
@@ -192,7 +202,6 @@ const MapCameraController: React.FC<MapCameraControllerProps> = ({
     };
   }, [map, boundsKey, fitRequestVersion]);
 
-  // Smooth pan & zoom when focusing a specific customer or collector GPS
   useEffect(() => {
     if (!map || !focusKey) return;
     const [latStr, lngStr, zoomStr] = focusKey.split('|');
@@ -208,6 +217,252 @@ const MapCameraController: React.FC<MapCameraControllerProps> = ({
   return null;
 };
 
+// ==================== AUTOMATIC INTERACTIVE LEAFLET FALLBACK CANVAS ====================
+// Activated seamlessly ONLY if Google Maps API key is unavailable in the host environment
+// or if Google Maps JS fails to load/authenticate (e.g., mobile custom domain / referrer restriction).
+function buildLeafletTiles(mapType: 'roadmap' | 'hybrid'): L.LayerGroup {
+  if (mapType === 'hybrid') {
+    const imagery = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 19, attribution: 'Satélite © Esri' }
+    );
+    const labels = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 19, opacity: 0.92 }
+    );
+    return L.layerGroup([imagery, labels]);
+  }
+  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap',
+  });
+  return L.layerGroup([osm]);
+}
+
+function buildSafeLeafletMarkerIcon(
+  acc: CreditMapAccountItem,
+  style: PinVisualStyle,
+  isSelected: boolean,
+  showLabels: boolean
+): L.DivIcon {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'flex flex-col items-center select-none';
+
+  if (showLabels) {
+    const pill = document.createElement('div');
+    pill.className = isSelected
+      ? 'px-2 py-0.5 rounded-lg border shadow-md flex items-center gap-1.5 bg-slate-900 text-white border-white ring-2 ring-amber-400'
+      : 'px-2 py-0.5 rounded-lg border shadow-md flex items-center gap-1.5 bg-white/95 text-slate-900 border-slate-300';
+
+    const dot = document.createElement('span');
+    dot.className = `w-2 h-2 rounded-full shrink-0 ${style.dotClass}`;
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'text-[11px] font-black leading-tight whitespace-nowrap';
+    nameEl.textContent = getShortCustomerName(acc.sale.customerName);
+
+    const amtEl = document.createElement('span');
+    amtEl.className = isSelected
+      ? 'text-[10px] font-bold tabular-nums whitespace-nowrap text-amber-300'
+      : 'text-[10px] font-bold tabular-nums whitespace-nowrap text-slate-600';
+    amtEl.textContent = `L.${Math.round(acc.balanceDue)}`;
+
+    pill.appendChild(dot);
+    pill.appendChild(nameEl);
+    pill.appendChild(amtEl);
+
+    const anchorDot = document.createElement('div');
+    anchorDot.className = `w-3.5 h-3.5 rounded-full border-2 border-white shadow-md -mt-0.5 ${style.dotClass}`;
+
+    wrapper.appendChild(pill);
+    wrapper.appendChild(anchorDot);
+
+    return L.divIcon({
+      className: 'credit-map-leaflet-label-pin',
+      html: wrapper.outerHTML,
+      iconSize: [0, 0],
+      iconAnchor: [0, 28],
+    });
+  }
+
+  const size = isSelected ? 22 : 16;
+  const circle = document.createElement('div');
+  circle.className = `rounded-full border-2 border-white shadow-md ${style.dotClass}`;
+  circle.style.width = `${size}px`;
+  circle.style.height = `${size}px`;
+  if (isSelected) {
+    circle.className += ' ring-2 ring-amber-400';
+  }
+  wrapper.appendChild(circle);
+
+  return L.divIcon({
+    className: 'credit-map-leaflet-dot-pin',
+    html: wrapper.outerHTML,
+    iconSize: [size, size],
+    iconAnchor: [Math.round(size / 2), Math.round(size / 2)],
+  });
+}
+
+interface LeafletFallbackMapProps {
+  accounts: CreditMapAccountItem[];
+  selectedSaleId: string | null;
+  mapType: 'roadmap' | 'hybrid';
+  showPinLabels: boolean;
+  collectorLocation: { lat: number; lng: number } | null;
+  boundsKey: string;
+  fitRequestVersion: number;
+  focusKey: string;
+  onSelectCustomer: (acc: CreditMapAccountItem) => void;
+}
+
+const LeafletFallbackMap: React.FC<LeafletFallbackMapProps> = ({
+  accounts,
+  selectedSaleId,
+  mapType,
+  showPinLabels,
+  collectorLocation,
+  boundsKey,
+  fitRequestVersion,
+  focusKey,
+  onSelectCustomer,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.LayerGroup | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const collectorMarkerRef = useRef<L.CircleMarker | null>(null);
+  const onSelectRef = useRef(onSelectCustomer);
+  onSelectRef.current = onSelectCustomer;
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || mapRef.current) return;
+
+    const map = L.map(el, {
+      center: [DEFAULT_HONDURAS_CENTER.lat, DEFAULT_HONDURAS_CENTER.lng],
+      zoom: 7,
+      zoomControl: true,
+    });
+
+    const tiles = buildLeafletTiles(mapType);
+    tiles.addTo(map);
+    tileLayerRef.current = tiles;
+
+    const markersLayer = L.layerGroup().addTo(map);
+    markersLayerRef.current = markersLayer;
+    mapRef.current = map;
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => map.invalidateSize()) : null;
+    if (ro) ro.observe(el);
+    const t1 = window.setTimeout(() => map.invalidateSize(), 120);
+    const t2 = window.setTimeout(() => map.invalidateSize(), 420);
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      if (ro) ro.disconnect();
+      map.remove();
+      mapRef.current = null;
+      tileLayerRef.current = null;
+      markersLayerRef.current = null;
+      collectorMarkerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (tileLayerRef.current) map.removeLayer(tileLayerRef.current);
+    const nextTiles = buildLeafletTiles(mapType);
+    nextTiles.addTo(map);
+    tileLayerRef.current = nextTiles;
+  }, [mapType]);
+
+  // Render customer pins
+  useEffect(() => {
+    const markersLayer = markersLayerRef.current;
+    if (!markersLayer) return;
+    markersLayer.clearLayers();
+
+    accounts.forEach((acc) => {
+      if (!hasValidGps(acc.controlMeta)) return;
+      const lat = acc.controlMeta!.customerGpsLat!;
+      const lng = acc.controlMeta!.customerGpsLng!;
+      const style = getPinStyle(acc);
+      const isSelected = selectedSaleId === acc.sale.id;
+      const zOffset = isSelected
+        ? 1000
+        : style.key === 'overdue'
+        ? 600
+        : style.key === 'due_today'
+        ? 400
+        : 200;
+
+      const marker = L.marker([lat, lng], {
+        icon: buildSafeLeafletMarkerIcon(acc, style, isSelected, showPinLabels),
+        zIndexOffset: zOffset,
+        title: `${acc.sale.customerName || 'Cliente'} — Saldo L. ${acc.balanceDue.toFixed(2)}`,
+      });
+      marker.on('click', () => onSelectRef.current(acc));
+      marker.addTo(markersLayer);
+    });
+  }, [accounts, selectedSaleId, showPinLabels]);
+
+  // Collector current location blue dot
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (collectorMarkerRef.current) {
+      map.removeLayer(collectorMarkerRef.current);
+      collectorMarkerRef.current = null;
+    }
+    if (collectorLocation) {
+      collectorMarkerRef.current = L.circleMarker([collectorLocation.lat, collectorLocation.lng], {
+        radius: 8,
+        color: '#ffffff',
+        weight: 2.5,
+        fillColor: '#0284c7',
+        fillOpacity: 1,
+      }).addTo(map);
+    }
+  }, [collectorLocation]);
+
+  // Auto-fit bounds
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const coords: [number, number][] = accountsRef.current
+      .filter((a) => hasValidGps(a.controlMeta))
+      .map((a) => [a.controlMeta!.customerGpsLat!, a.controlMeta!.customerGpsLng!]);
+
+    if (coords.length === 0) return;
+    if (coords.length === 1) {
+      map.setView(coords[0], 16, { animate: false });
+    } else {
+      map.fitBounds(coords, { padding: [44, 44], maxZoom: 16 });
+    }
+  }, [boundsKey, fitRequestVersion]);
+
+  // Smooth pan to selected customer or collector GPS
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusKey) return;
+    const [latStr, lngStr, zoomStr] = focusKey.split('|');
+    const lat = Number(latStr);
+    const lng = Number(lngStr);
+    const targetZoom = Number(zoomStr) || 17;
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      map.setView([lat, lng], targetZoom, { animate: true });
+    }
+  }, [focusKey]);
+
+  return <div ref={containerRef} className="w-full h-full z-0" />;
+};
+
+// ==================== MAIN CREDIT CUSTOMERS MAP PANEL ====================
 export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = ({
   accounts,
   variant,
@@ -234,11 +489,14 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
   const [isLocatingUser, setIsLocatingUser] = useState<boolean>(false);
   const [geoError, setGeoError] = useState<string>('');
   const [mapsApiKey, setMapsApiKey] = useState<string>(cachedRuntimeMapsKey);
-  const [isLoadingMapsKey, setIsLoadingMapsKey] = useState<boolean>(!cachedRuntimeMapsKey);
-  const [mapsKeyRetryCounter, setMapsKeyRetryCounter] = useState<number>(0);
+  const [isLoadingMapsKey, setIsLoadingMapsKey] = useState<boolean>(!hasResolvedRuntimeMapsKey);
+  const [googleMapsFailed, setGoogleMapsFailed] = useState<boolean>(false);
+  const googleMapHostRef = useRef<HTMLDivElement | null>(null);
 
+  // Resolve runtime VITE_GOOGLE_MAPS_API_KEY from /api/maps/config if not embedded at build time
   useEffect(() => {
-    if (mapsApiKey) {
+    if (hasResolvedRuntimeMapsKey) {
+      setMapsApiKey(cachedRuntimeMapsKey);
       setIsLoadingMapsKey(false);
       return;
     }
@@ -246,15 +504,48 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
     setIsLoadingMapsKey(true);
     resolveGoogleMapsApiKey().then((resolvedKey) => {
       if (!active) return;
-      if (resolvedKey) {
-        setMapsApiKey(resolvedKey);
-      }
+      setMapsApiKey(resolvedKey);
       setIsLoadingMapsKey(false);
     });
     return () => {
       active = false;
     };
-  }, [mapsApiKey, mapsKeyRetryCounter]);
+  }, []);
+
+  // Listen for Google Maps auth/referrer/billing failures so mobile NEVER gets stuck on a gray error screen
+  useEffect(() => {
+    if (!mapsApiKey || googleMapsFailed) return;
+    const win = window as unknown as { gm_authFailure?: () => void };
+    const previousHandler = win.gm_authFailure;
+    win.gm_authFailure = () => {
+      setGoogleMapsFailed(true);
+      if (typeof previousHandler === 'function') {
+        try {
+          previousHandler();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const host = googleMapHostRef.current;
+    let observer: MutationObserver | null = null;
+    if (host && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(() => {
+        if (host.querySelector('.gm-err-container')) {
+          setGoogleMapsFailed(true);
+        }
+      });
+      observer.observe(host, { childList: true, subtree: true });
+    }
+
+    return () => {
+      win.gm_authFailure = previousHandler;
+      if (observer) observer.disconnect();
+    };
+  }, [mapsApiKey, googleMapsFailed]);
+
+  const useGoogleMapsEngine = Boolean(mapsApiKey) && !googleMapsFailed;
 
   const allPinnedAccounts = useMemo(
     () => accounts.filter((a) => hasValidGps(a.controlMeta)),
@@ -266,7 +557,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
     [accounts]
   );
 
-  // Counts by status among pinned customers
   const statusCounts = useMemo(() => {
     let overdue = 0;
     let due_today = 0;
@@ -321,11 +611,14 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
     return visiblePinnedAccounts[0] || null;
   }, [visiblePinnedAccounts, selectedSaleId]);
 
-  // Auto-switch directory tab to 'unpinned' when there are 0 pinned accounts so the user sees who to pin immediately
   useEffect(() => {
     if (allPinnedAccounts.length === 0 && allUnpinnedAccounts.length > 0) {
       setListTab('unpinned');
-    } else if (allPinnedAccounts.length > 0 && listTab === 'unpinned' && allUnpinnedAccounts.length === 0) {
+    } else if (
+      allPinnedAccounts.length > 0 &&
+      listTab === 'unpinned' &&
+      allUnpinnedAccounts.length === 0
+    ) {
       setListTab('pinned');
     }
   }, [allPinnedAccounts.length, allUnpinnedAccounts.length, listTab]);
@@ -339,7 +632,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
     [visiblePinnedAccounts]
   );
 
-  // Primitive serialized key so MapCameraController effect only runs when actual pin positions change
   const boundsKey = useMemo(
     () =>
       visiblePinnedAccounts
@@ -399,7 +691,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
       <div className="flex-1 min-w-0 flex flex-col bg-slate-100 relative">
         {/* Map Toolbar: Status Filters + Map Controls */}
         <div className="px-3 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          {/* Status Filter Chips */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
             <button
               type="button"
@@ -480,7 +771,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
             )}
           </div>
 
-          {/* Map Utility Buttons */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
@@ -550,6 +840,7 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
 
         {/* Map Canvas Container (Explicit Height per Google Maps CF2) */}
         <div
+          ref={googleMapHostRef}
           className={`relative w-full bg-slate-200 ${
             variant === 'modal'
               ? 'flex-1 min-h-[340px] sm:min-h-[420px] lg:min-h-[520px]'
@@ -561,33 +852,13 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
               <div className="w-7 h-7 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
               <p className="text-xs font-bold text-slate-600">Cargando mapa de clientes...</p>
             </div>
-          ) : !mapsApiKey ? (
-            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50">
-              <AlertCircle className="w-10 h-10 text-amber-500 mb-2" />
-              <p className="text-sm font-black text-slate-800">
-                No se pudo cargar Google Maps en este momento
-              </p>
-              <p className="text-xs text-slate-500 mt-1 max-w-md">
-                Verifica tu conexión a internet o intenta recargar el mapa.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  cachedRuntimeMapsKey = '';
-                  setMapsApiKey('');
-                  setMapsKeyRetryCounter((c) => c + 1);
-                }}
-                className="mt-3 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs cursor-pointer"
-              >
-                Reintentar cargar mapa
-              </button>
-            </div>
-          ) : (
+          ) : useGoogleMapsEngine ? (
             <APIProvider
               apiKey={mapsApiKey}
               libraries={['marker']}
               language="es"
               region="HN"
+              onError={() => setGoogleMapsFailed(true)}
             >
               <GoogleMap
                 mapId="DEMO_MAP_ID"
@@ -609,7 +880,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
                   pinnedCoords={pinnedCoords}
                 />
 
-                {/* Collector's Current Location Blue Dot */}
                 {collectorLocation && (
                   <AdvancedMarker
                     position={collectorLocation}
@@ -623,7 +893,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
                   </AdvancedMarker>
                 )}
 
-                {/* Credit Customer Pins */}
                 {visiblePinnedAccounts.map((acc) => {
                   const lat = acc.controlMeta!.customerGpsLat!;
                   const lng = acc.controlMeta!.customerGpsLng!;
@@ -654,9 +923,7 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
                                 : 'bg-white/95 text-slate-900 border-slate-300 group-hover:scale-105'
                             }`}
                           >
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${style.dotClass}`}
-                            />
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${style.dotClass}`} />
                             <span className="text-[11px] font-black leading-tight whitespace-nowrap">
                               {getShortCustomerName(acc.sale.customerName)}
                             </span>
@@ -686,7 +953,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
                   );
                 })}
 
-                {/* InfoWindow for Active Selected Customer */}
                 {infoWindowOpen && selectedAccount && hasValidGps(selectedAccount.controlMeta) && (
                   <InfoWindow
                     position={{
@@ -764,11 +1030,23 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
                 )}
               </GoogleMap>
             </APIProvider>
+          ) : (
+            <LeafletFallbackMap
+              accounts={visiblePinnedAccounts}
+              selectedSaleId={selectedAccount?.sale.id || null}
+              mapType={mapType}
+              showPinLabels={showPinLabels}
+              collectorLocation={collectorLocation}
+              boundsKey={boundsKey}
+              fitRequestVersion={fitRequestVersion}
+              focusKey={focusKey}
+              onSelectCustomer={(acc) => handleSelectCustomer(acc, false)}
+            />
           )}
 
           {/* Friendly Floating Overlay when 0 customers are pinned yet */}
-          {mapsApiKey && visiblePinnedAccounts.length === 0 && (
-            <div className="absolute inset-x-3 bottom-3 sm:inset-x-auto sm:left-3 sm:max-w-sm bg-white/95 backdrop-blur-xs border border-slate-200 shadow-lg rounded-xl p-3 z-10">
+          {!isLoadingMapsKey && visiblePinnedAccounts.length === 0 && (
+            <div className="absolute inset-x-3 bottom-3 sm:inset-x-auto sm:left-3 sm:max-w-sm bg-white/95 backdrop-blur-xs border border-slate-200 shadow-lg rounded-xl p-3 z-[400]">
               <div className="flex items-start gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
                   <MapPin className="w-4 h-4" />
@@ -895,7 +1173,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
             : 'max-h-[260px] lg:max-h-[560px]'
         }`}
       >
-        {/* Directory Tabs + Mini Search */}
         <div className="p-2.5 border-b border-slate-200 bg-white space-y-2 shrink-0">
           <div className="grid grid-cols-2 gap-1.5">
             <button
@@ -944,7 +1221,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
           </div>
         </div>
 
-        {/* Directory Scroll List */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-200 scroll-container">
           {listTab === 'pinned' ? (
             filteredDirectoryPinned.length === 0 ? (
@@ -1045,7 +1321,6 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
     </div>
   );
 
-  // ==================== MODAL VARIANT ====================
   if (variant === 'modal') {
     return (
       <div className="fixed inset-0 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-[60] animate-in fade-in duration-150">
@@ -1082,13 +1357,11 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
     );
   }
 
-  // ==================== INLINE EMBEDDED PANEL VARIANT ====================
   return (
     <section
       id="credit-customers-map-section"
       className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
     >
-      {/* Inline Panel Header */}
       <div className="px-3.5 sm:px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">

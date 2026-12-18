@@ -72,7 +72,7 @@
     if ('caches' in window) {
       caches.keys().then(function(keys) {
         keys.forEach(function(key) {
-          if (key !== 'miapphn-pwa-v18') {
+          if (key !== 'miapphn-pwa-v19') {
             caches.delete(key);
           }
         });
@@ -80,7 +80,7 @@
     }
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function() {
-        navigator.serviceWorker.register('/sw.js?v=miapphn4').then(
+        navigator.serviceWorker.register('/sw.js?v=miapphn5').then(
           function(reg) {
             reg.update();
           },
