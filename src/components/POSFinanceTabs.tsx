@@ -71,10 +71,10 @@ import { PrintFormatModal } from './PrintFormatModal';
 import { CreditContractModal } from './CreditContractModal';
 import {
   CustomerGpsLocationModal,
-  CustomersRouteMapModal,
   captureDeviceGpsLocation,
   reverseGeocodeCoordinates,
 } from './CustomerGpsLocationModal';
+import { CreditCustomersMapPanel } from './CreditCustomersMapPanel';
 import {
   buildShiftArqueoHtml,
   downloadShiftArqueoPdf,
@@ -4804,6 +4804,18 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
       ? getSaleCreditAnalytics(selectedSaleForControl)
       : null;
 
+    const creditMapAccounts = filteredCreditSales.map((s) => {
+      const an = getSaleCreditAnalytics(s);
+      return {
+        sale: s,
+        controlMeta: an.controlMeta,
+        balanceDue: an.balanceDue,
+        isPaid: an.isPaid,
+        alertStatus: an.alertStatus,
+        effectiveNextDate: an.effectiveNextDate,
+      };
+    });
+
     return (
       <div className="flex-1 min-h-0 h-full w-full overflow-y-auto overflow-x-hidden scroll-container px-2.5 sm:px-5 md:px-6 lg:px-8 py-2.5 sm:py-5 pb-24 sm:pb-12">
         <div className="w-full max-w-[1640px] mx-auto space-y-3 sm:space-y-4 lg:space-y-5 min-w-0">
@@ -5494,6 +5506,19 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
                 </button>
               </div>
             </div>
+          )}
+
+          {/* ==================== EMBEDDED MAP: UBICACIÓN DE CLIENTES CON CRÉDITO ==================== */}
+          {!showAllCustomersMapModal && (
+            <CreditCustomersMapPanel
+              accounts={creditMapAccounts}
+              variant="inline"
+              defaultExpanded={true}
+              onExpandFullScreen={() => setShowAllCustomersMapModal(true)}
+              onEditCustomerPin={(sale) => setSelectedSaleForGpsModal(sale)}
+              onRegisterAbone={(sale) => openAboneModalForSale(sale)}
+              onOpenAccountControl={(sale) => openControlModalForSale(sale)}
+            />
           )}
 
           {/* ==================== CREDIT ACCOUNTS / ROUTE CARDS LIST ==================== */}
@@ -9101,19 +9126,19 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
 
           {/* ==================== MODAL 8A: MAPA GENERAL DE CLIENTES EN CUENTAS POR COBRAR ==================== */}
           {showAllCustomersMapModal && (
-            <CustomersRouteMapModal
-              accounts={filteredCreditSales.map((s) => {
-                const an = getSaleCreditAnalytics(s);
-                return {
-                  sale: s,
-                  controlMeta: an.controlMeta,
-                  balanceDue: an.balanceDue,
-                  isPaid: an.isPaid,
-                  alertStatus: an.alertStatus,
-                };
-              })}
+            <CreditCustomersMapPanel
+              accounts={creditMapAccounts}
+              variant="modal"
               onClose={() => setShowAllCustomersMapModal(false)}
               onEditCustomerPin={(sale) => setSelectedSaleForGpsModal(sale)}
+              onRegisterAbone={(sale) => {
+                setShowAllCustomersMapModal(false);
+                openAboneModalForSale(sale);
+              }}
+              onOpenAccountControl={(sale) => {
+                setShowAllCustomersMapModal(false);
+                openControlModalForSale(sale);
+              }}
             />
           )}
 
