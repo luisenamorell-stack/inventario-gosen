@@ -50,7 +50,30 @@ export interface CreditCustomersMapPanelProps {
 }
 
 const DEFAULT_HONDURAS_CENTER = { lat: 14.0723, lng: -87.1921 };
-const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+const BUILD_TIME_GOOGLE_MAPS_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+
+let cachedRuntimeMapsKey: string = BUILD_TIME_GOOGLE_MAPS_KEY;
+let inFlightMapsKeyPromise: Promise<string> | null = null;
+
+async function resolveGoogleMapsApiKey(): Promise<string> {
+  if (cachedRuntimeMapsKey) return cachedRuntimeMapsKey;
+  if (!inFlightMapsKeyPromise) {
+    inFlightMapsKeyPromise = fetch('/api/maps/config', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const key = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+        if (key) {
+          cachedRuntimeMapsKey = key;
+        }
+        return key;
+      })
+      .catch(() => '')
+      .finally(() => {
+        inFlightMapsKeyPromise = null;
+      });
+  }
+  return inFlightMapsKeyPromise;
+}
 
 type PinStatusKey = 'overdue' | 'due_today' | 'current' | 'paid';
 
@@ -210,6 +233,28 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
   );
   const [isLocatingUser, setIsLocatingUser] = useState<boolean>(false);
   const [geoError, setGeoError] = useState<string>('');
+  const [mapsApiKey, setMapsApiKey] = useState<string>(cachedRuntimeMapsKey);
+  const [isLoadingMapsKey, setIsLoadingMapsKey] = useState<boolean>(!cachedRuntimeMapsKey);
+  const [mapsKeyRetryCounter, setMapsKeyRetryCounter] = useState<number>(0);
+
+  useEffect(() => {
+    if (mapsApiKey) {
+      setIsLoadingMapsKey(false);
+      return;
+    }
+    let active = true;
+    setIsLoadingMapsKey(true);
+    resolveGoogleMapsApiKey().then((resolvedKey) => {
+      if (!active) return;
+      if (resolvedKey) {
+        setMapsApiKey(resolvedKey);
+      }
+      setIsLoadingMapsKey(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [mapsApiKey, mapsKeyRetryCounter]);
 
   const allPinnedAccounts = useMemo(
     () => accounts.filter((a) => hasValidGps(a.controlMeta)),
@@ -511,20 +556,35 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
               : 'h-[360px] sm:h-[430px] lg:h-[480px]'
           }`}
         >
-          {!GOOGLE_MAPS_API_KEY ? (
+          {isLoadingMapsKey ? (
+            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 gap-2">
+              <div className="w-7 h-7 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+              <p className="text-xs font-bold text-slate-600">Cargando mapa de clientes...</p>
+            </div>
+          ) : !mapsApiKey ? (
             <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50">
               <AlertCircle className="w-10 h-10 text-amber-500 mb-2" />
               <p className="text-sm font-black text-slate-800">
-                Clave de Google Maps no disponible en este entorno
+                No se pudo cargar Google Maps en este momento
               </p>
               <p className="text-xs text-slate-500 mt-1 max-w-md">
-                Verifica que la variable <code className="font-mono">VITE_GOOGLE_MAPS_API_KEY</code>{' '}
-                esté configurada y recarga la aplicación.
+                Verifica tu conexión a internet o intenta recargar el mapa.
               </p>
+              <button
+                type="button"
+                onClick={() => {
+                  cachedRuntimeMapsKey = '';
+                  setMapsApiKey('');
+                  setMapsKeyRetryCounter((c) => c + 1);
+                }}
+                className="mt-3 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs cursor-pointer"
+              >
+                Reintentar cargar mapa
+              </button>
             </div>
           ) : (
             <APIProvider
-              apiKey={GOOGLE_MAPS_API_KEY}
+              apiKey={mapsApiKey}
               libraries={['marker']}
               language="es"
               region="HN"
@@ -707,7 +767,7 @@ export const CreditCustomersMapPanel: React.FC<CreditCustomersMapPanelProps> = (
           )}
 
           {/* Friendly Floating Overlay when 0 customers are pinned yet */}
-          {GOOGLE_MAPS_API_KEY && visiblePinnedAccounts.length === 0 && (
+          {mapsApiKey && visiblePinnedAccounts.length === 0 && (
             <div className="absolute inset-x-3 bottom-3 sm:inset-x-auto sm:left-3 sm:max-w-sm bg-white/95 backdrop-blur-xs border border-slate-200 shadow-lg rounded-xl p-3 z-10">
               <div className="flex items-start gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">

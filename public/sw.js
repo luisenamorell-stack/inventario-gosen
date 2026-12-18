@@ -1,5 +1,5 @@
 // Service Worker for Multi-Tenant SaaS PWA (MIAPPHN Official Branding)
-const CACHE_NAME = 'miapphn-pwa-v16';
+const CACHE_NAME = 'miapphn-pwa-v18';
 const STATIC_ASSETS = [
   '/manifest.json?v=miapphn4',
   '/favicon.png?v=miapphn4',
