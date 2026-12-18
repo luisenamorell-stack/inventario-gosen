@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
+  setLogLevel,
   doc,
   getDoc,
   Firestore
@@ -10,6 +11,13 @@ import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+// Silence internal @firebase/firestore RPC_ERROR logs on aborted/transient browser fetch retries
+try {
+  setLogLevel('silent');
+} catch {
+  // Ignore if setLogLevel is unavailable
+}
 
 // CRITICAL: Must pass firestoreDatabaseId. Using firebase/firestore/lite guarantees stateless
 // HTTPS REST operations with zero PersistentWriteStream / IndexedDB local-cache state machines,

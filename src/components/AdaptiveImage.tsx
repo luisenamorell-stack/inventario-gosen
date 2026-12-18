@@ -1,5 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import { ZoomIn, X, ChevronLeft, ChevronRight, Images } from 'lucide-react';
+import {
+  fetchPublicProductImagesByDocId,
+  getCachedPublicProductImages,
+} from '../firebase/firestoreService';
 
 export type ImageAspectShape = 'square' | 'portrait' | 'landscape' | 'ultra-wide';
 
@@ -37,14 +41,20 @@ export const AdaptiveImage: React.FC<AdaptiveImageProps> = ({
   coverMode = false,
   compactGalleryControls = false,
 }) => {
+  const [recoveredSrc, setRecoveredSrc] = useState<string>('');
+  const [recoveredSecondarySrc, setRecoveredSecondarySrc] = useState<string>('');
+  const [triedFirestoreFallback, setTriedFirestoreFallback] = useState(false);
+
   const validImages = useMemo(() => {
     const list: string[] = [];
-    if (src && src.trim()) list.push(src.trim());
-    if (secondarySrc && secondarySrc.trim() && secondarySrc.trim() !== src?.trim()) {
-      list.push(secondarySrc.trim());
+    const primary = (recoveredSrc || src || '').trim();
+    const secondary = (recoveredSecondarySrc || secondarySrc || '').trim();
+    if (primary) list.push(primary);
+    if (secondary && secondary !== primary) {
+      list.push(secondary);
     }
     return list;
-  }, [src, secondarySrc]);
+  }, [src, secondarySrc, recoveredSrc, recoveredSecondarySrc]);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [hasError, setHasError] = useState(false);
@@ -60,7 +70,53 @@ export const AdaptiveImage: React.FC<AdaptiveImageProps> = ({
     setActiveIndex(0);
     setHasError(false);
     setIsLoaded(false);
+    setRecoveredSrc('');
+    setRecoveredSecondarySrc('');
+    setTriedFirestoreFallback(false);
   }, [src, secondarySrc]);
+
+  const handleImageError = () => {
+    // Self-healing fallback: if a lightweight Hub proxy URL fails (e.g. static deploy without Express),
+    // recover the real image directly from Firestore REST using its docId query param.
+    if (!triedFirestoreFallback && currentSrc.startsWith('/api/public/catalog/image')) {
+      setTriedFirestoreFallback(true);
+      try {
+        const parsed = new URL(currentSrc, window.location.origin);
+        const docId = parsed.searchParams.get('docId') || '';
+        if (docId) {
+          const cached = getCachedPublicProductImages(docId);
+          if (cached && (cached.img || cached.img2)) {
+            if (cached.img) setRecoveredSrc(cached.img);
+            if (cached.img2) setRecoveredSecondarySrc(cached.img2);
+            return;
+          }
+          fetchPublicProductImagesByDocId(docId)
+            .then((res) => {
+              if (res && (res.img || res.img2)) {
+                if (res.img) setRecoveredSrc(res.img);
+                if (res.img2) setRecoveredSecondarySrc(res.img2);
+              } else if (hasMultipleImages && safeIndex === 0 && validImages[1]) {
+                setActiveIndex(1);
+              } else {
+                setHasError(true);
+              }
+            })
+            .catch(() => {
+              setHasError(true);
+            });
+          return;
+        }
+      } catch {
+        // Fall through to standard error handling
+      }
+    }
+
+    if (hasMultipleImages && safeIndex === 0 && validImages[1]) {
+      setActiveIndex(1);
+    } else {
+      setHasError(true);
+    }
+  };
 
   if (!currentSrc || hasError) {
     return <>{fallback}</>;
@@ -151,13 +207,7 @@ export const AdaptiveImage: React.FC<AdaptiveImageProps> = ({
           loading="lazy"
           decoding="async"
           onLoad={handleImageLoad}
-          onError={() => {
-            if (hasMultipleImages && safeIndex === 0 && validImages[1]) {
-              setActiveIndex(1);
-            } else {
-              setHasError(true);
-            }
-          }}
+          onError={handleImageError}
           className={`relative z-10 max-w-full max-h-full w-full h-full ${
             coverMode
               ? 'object-cover'

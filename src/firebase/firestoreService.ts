@@ -483,6 +483,46 @@ const memorySalesCache = new Map<string, SaleRecord[]>();
 const memoryImageMap = new Map<string, string>();
 const memoryImage2Map = new Map<string, string>();
 
+export function isHubProxyImageUrl(rawVal?: string): boolean {
+  return typeof rawVal === 'string' && rawVal.trim().startsWith('/api/public/catalog/image');
+}
+
+async function resolveRealImageFromProxyUrl(
+  proxyUrl: string,
+  fallbackDocId?: string,
+  slot: 1 | 2 = 1
+): Promise<string> {
+  // 1. Try direct Firestore REST single-doc lookup first (exact original image string)
+  try {
+    const parsedUrl = new URL(proxyUrl, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+    const docId = parsedUrl.searchParams.get('docId') || fallbackDocId || '';
+    if (docId) {
+      const fetched = await fetchPublicProductImagesByDocId(docId);
+      const val = slot === 2 ? fetched?.img2 : fetched?.img;
+      if (val && !isHubProxyImageUrl(val)) {
+        return val;
+      }
+    }
+  } catch {
+    // Fallback to fetching the binary image from the Hub endpoint
+  }
+
+  // 2. Fallback: fetch the image binary from the Hub and encode as data URL
+  try {
+    const resp = await fetch(proxyUrl);
+    if (!resp.ok) return '';
+    const blob = await resp.blob();
+    return await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return '';
+  }
+}
+
 const IDB_NAME = 'stockmaster_idb_cache_v1';
 const IDB_STORE = 'inventory_store';
 
@@ -3184,15 +3224,25 @@ export async function syncInventoryWithBackendHub(
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
   const mut = getPendingMutations(slug);
 
-  // Hydrate any cached memory images before sending to the backend hub
+  // Hydrate lightweight image references; never re-upload 100MB of inline base64 blobs inside bulk `items`
+  // (newly edited/created items carry their full image inside `enrichedUpserts` or `/api/cloud-sync/product-save`)
+  let bulkDataUrlChars = 0;
+  for (const p of localItems || []) {
+    if (p.img && p.img.startsWith('data:')) bulkDataUrlChars += p.img.length;
+    if (p.img2 && p.img2.startsWith('data:')) bulkDataUrlChars += p.img2.length;
+  }
+  const shouldOmitBulkBase64 = bulkDataUrlChars > 3_500_000;
+
   const enrichedItems = (localItems || []).map((p) => {
     const codeKey = (p.code || '').trim().toLowerCase();
     const memImg = memoryImageMap.get(`${slug}__${codeKey}`);
     const memImg2 = memoryImage2Map.get(`${slug}__${codeKey}`);
+    const rawImg = p.img || memImg || '';
+    const rawImg2 = p.img2 || memImg2 || undefined;
     return {
       ...p,
-      img: p.img || memImg || '',
-      img2: p.img2 || memImg2 || undefined,
+      img: shouldOmitBulkBase64 && rawImg.startsWith('data:') ? '' : rawImg,
+      img2: shouldOmitBulkBase64 && rawImg2 && rawImg2.startsWith('data:') ? undefined : rawImg2,
     };
   });
 
@@ -4005,11 +4055,20 @@ export async function fetchInventorySmart(
         }
       }
 
+      const hasAnyLocalImage = combinedLocal.some((p) => Boolean(p.img && p.img.trim()));
       if (combinedLocal.length > 0 && remoteTs > 0 && localTs >= remoteTs) {
-        const syncedWithHub = (await syncInventoryWithBackendHub(combinedLocal, slug)) || combinedLocal;
-        const merged = applyPendingMutationsToInventory(syncedWithHub, slug, true);
-        setCachedInventory(merged, undefined, slug);
-        return { items: merged, fromCache: true, readsUsed: 1 };
+        const syncedWithHub = await syncInventoryWithBackendHub(combinedLocal, slug);
+        if (syncedWithHub && syncedWithHub.length > 0) {
+          const merged = applyPendingMutationsToInventory(syncedWithHub, slug, true);
+          setCachedInventory(merged, undefined, slug);
+          return { items: merged, fromCache: true, readsUsed: 1 };
+        }
+        // Only return local-only cache when Hub is unavailable if it actually has images (or inventory is tiny)
+        if (hasAnyLocalImage || combinedLocal.length <= 2) {
+          const merged = applyPendingMutationsToInventory(combinedLocal, slug, true);
+          setCachedInventory(merged, undefined, slug);
+          return { items: merged, fromCache: true, readsUsed: 1 };
+        }
       }
 
       // Fast delta pull on mobile/PC: fetch only products updated since localTs
@@ -4027,6 +4086,32 @@ export async function fetchInventorySmart(
           return { items: finalDelta, fromCache: false, readsUsed: delta.items.length + 1 };
         }
       }
+    }
+
+    // Prefer Express Hub (server-paginated & compressed) + recent Firestore REST delta over a single
+    // unpaginated browser getDocs() on large image-heavy inventory collections (prevents HTTP/2 fetch aborts).
+    const hubItemsFirst = await syncInventoryWithBackendHub(combinedLocal, slug);
+    if (hubItemsFirst && hubItemsFirst.length > 0) {
+      let mergedFast = hubItemsFirst;
+      const recentDelta = await fetchInventoryDeltaFromCloud(
+        Math.max(1, Date.now() - 24 * 60 * 60 * 1000),
+        slug
+      ).catch(() => null);
+      if (recentDelta && !recentDelta.needsFullRefresh && recentDelta.items.length > 0) {
+        const delSet = new Set<string>();
+        if (recentDeletedCode && recentDeletedAt >= Date.now() - 24 * 60 * 60 * 1000) {
+          delSet.add(recentDeletedCode.trim().toLowerCase());
+        }
+        mergedFast = mergeInventoryUnion(hubItemsFirst, recentDelta.items, delSet);
+      }
+      const finalFast = applyPendingMutationsToInventory(mergedFast, slug, true);
+      const effectiveFastTs = Math.max(Date.now(), remoteTs);
+      setCachedInventory(finalFast, effectiveFastTs, slug);
+      return {
+        items: finalFast,
+        fromCache: false,
+        readsUsed: (recentDelta?.items.length || 0) + 1,
+      };
     }
 
     const snapshot = await getDocs(scopedQuery);
@@ -4062,7 +4147,26 @@ export async function fetchInventorySmart(
   } catch (error) {
     const quotaHit = isQuotaOrNetworkError(error);
     const hubItems = await syncInventoryWithBackendHub(combinedLocal, slug);
-    const baseItems = hubItems && hubItems.length > 0 ? hubItems : combinedLocal;
+    let baseItems = hubItems && hubItems.length > 0 ? hubItems : combinedLocal;
+
+    // If getDocs failed (e.g. 100MB+ inline base64 inventory on mobile/static host) and we have missing images,
+    // fall back to lightweight projected REST query + self-healing proxy/docId image URLs
+    const hasAnyBaseImage = baseItems.some((p) => Boolean(p.img && p.img.trim()));
+    if (!hubItems && (baseItems.length === 0 || !hasAnyBaseImage)) {
+      const projected = await fetchPublicCatalogItemsViaRest(slug).catch(() => null);
+      if (projected && projected.length > 0) {
+        const withLazyUrls = projected.map((p) => ({
+          ...p,
+          img:
+            p.img ||
+            `/api/public/catalog/image?empresa=${encodeURIComponent(slug)}&code=${encodeURIComponent(
+              p.code
+            )}&docId=${encodeURIComponent(p.id)}&slot=1`,
+        }));
+        baseItems = baseItems.length > 0 ? mergeInventoryUnion(baseItems, withLazyUrls) : withLazyUrls;
+      }
+    }
+
     if (baseItems && baseItems.length > 0) {
       const cleanedBase = applyPendingMutationsToInventory(baseItems, slug, Boolean(hubItems));
       setCachedInventory(cleanedBase, Date.now(), slug);
@@ -4101,6 +4205,22 @@ export async function saveProductToFirestore(
   recordLocalProductSave(product, oldCode, slug);
   pushProductSaveToBackendHub(product, oldCode, slug).catch(() => {});
 
+  // If renaming a SKU whose image is a lightweight Hub proxy URL, resolve the real image so the new Firestore doc keeps it
+  let resolvedRenamedImg1 = '';
+  let resolvedRenamedImg2 = '';
+  const isRenamingCode = Boolean(
+    oldCode && oldCode.trim().toLowerCase() !== product.code.trim().toLowerCase()
+  );
+  if (isRenamingCode) {
+    const oldDocId = getScopedDocId(oldCode!.trim(), slug);
+    if (isHubProxyImageUrl(product.img)) {
+      resolvedRenamedImg1 = await resolveRealImageFromProxyUrl(product.img!, oldDocId, 1);
+    }
+    if (isHubProxyImageUrl(product.img2)) {
+      resolvedRenamedImg2 = await resolveRealImageFromProxyUrl(product.img2!, oldDocId, 2);
+    }
+  }
+
   const buildPayload = (includeImage: boolean): Record<string, any> => {
     const payload: Record<string, any> = {
       companyId: slug,
@@ -4125,16 +4245,33 @@ export async function saveProductToFirestore(
       payload.color = (product.color || '').trim();
     }
     if (product.supplier !== undefined) payload.supplier = (product.supplier || '').trim();
+    const isSkuRename = Boolean(
+      oldCode && oldCode.trim().toLowerCase() !== product.code.trim().toLowerCase()
+    );
     const img1Str = (product.img || '').trim();
     const img2Str = (product.img2 || '').trim();
     if (includeImage) {
-      if (img1Str.length <= 900_000) {
-        payload.img = img1Str;
+      // Never overwrite real Firestore images with a lightweight Hub proxy URL during merge writes
+      if (!isHubProxyImageUrl(img1Str)) {
+        if (img1Str.length <= 900_000) {
+          payload.img = img1Str;
+        }
+      } else if (isSkuRename && resolvedRenamedImg1 && resolvedRenamedImg1.length <= 900_000) {
+        payload.img = resolvedRenamedImg1;
       }
-      if (img2Str.length <= 900_000 && img1Str.length + img2Str.length <= 940_000) {
-        payload.img2 = img2Str;
-      } else if (!img2Str) {
-        payload.img2 = '';
+      if (!isHubProxyImageUrl(img2Str)) {
+        if (img2Str.length <= 900_000 && img1Str.length + img2Str.length <= 940_000) {
+          payload.img2 = img2Str;
+        } else if (!img2Str) {
+          payload.img2 = '';
+        }
+      } else if (
+        isSkuRename &&
+        resolvedRenamedImg2 &&
+        resolvedRenamedImg2.length <= 900_000 &&
+        (resolvedRenamedImg1.length + resolvedRenamedImg2.length <= 940_000)
+      ) {
+        payload.img2 = resolvedRenamedImg2;
       }
     }
     if (product.warehouseStocks && typeof product.warehouseStocks === 'object') {
@@ -4350,10 +4487,15 @@ export async function bulkSaveProductsToFirestore(
         if (product.supplier !== undefined) payload.supplier = product.supplier.trim();
         const img1Str = (product.img || '').trim();
         const img2Str = (product.img2 || '').trim();
-        if (img1Str && img1Str.length <= 900_000) {
+        if (img1Str && !isHubProxyImageUrl(img1Str) && img1Str.length <= 900_000) {
           payload.img = img1Str;
         }
-        if (img2Str && img2Str.length <= 900_000 && img1Str.length + img2Str.length <= 940_000) {
+        if (
+          img2Str &&
+          !isHubProxyImageUrl(img2Str) &&
+          img2Str.length <= 900_000 &&
+          img1Str.length + img2Str.length <= 940_000
+        ) {
           payload.img2 = img2Str;
         }
         if (product.warehouseStocks && typeof product.warehouseStocks === 'object') {

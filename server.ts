@@ -1374,6 +1374,146 @@ function cleanAndDeduplicateTenantInventory(tenant: ServerTenantStore): any[] {
   return list;
 }
 
+function isHubProxyImageUrl(rawVal: unknown): boolean {
+  return typeof rawVal === 'string' && rawVal.trim().startsWith('/api/public/catalog/image');
+}
+
+function toLightweightServerImageUrl(
+  rawVal: unknown,
+  slug: string,
+  code: string,
+  docId: string | undefined,
+  slot: 1 | 2,
+  updatedAt?: number,
+  remoteImageHint = false
+): string {
+  const val = String(rawVal || '').trim();
+  const buildProxyUrl = () =>
+    `/api/public/catalog/image?empresa=${encodeURIComponent(slug)}&code=${encodeURIComponent(code)}${
+      docId ? `&docId=${encodeURIComponent(docId)}` : ''
+    }&slot=${slot}&v=${Number(updatedAt) || 1}`;
+
+  if (!val) {
+    return remoteImageHint && slot === 1 && code ? buildProxyUrl() : '';
+  }
+  if (val.startsWith('data:image/')) {
+    return buildProxyUrl();
+  }
+  return val;
+}
+
+function serializeInventoryWithLightweightImages(items: any[], slug: string): any[] {
+  return (items || []).map((p: any) => {
+    if (!p || typeof p !== 'object') return p;
+    const code = String(p.code || '').trim();
+    const docId = p.id ? String(p.id).trim() : undefined;
+    const updatedAt = Number(p.updatedAt) || 1;
+    const hint = Boolean(p._remoteImageHint);
+    const nextImg = toLightweightServerImageUrl(p.img, slug, code, docId, 1, updatedAt, hint);
+    const nextImg2 = toLightweightServerImageUrl(p.img2, slug, code, docId, 2, updatedAt, false);
+    const { _remoteImageHint, ...rest } = p;
+    return {
+      ...rest,
+      img: nextImg,
+      ...(nextImg2 ? { img2: nextImg2 } : { img2: undefined }),
+    };
+  });
+}
+
+// Fast single-document Firestore REST image cache (avoids 100MB full-collection waits on cold starts)
+const singleImageRestCache = new Map<
+  string,
+  { img: string; img2?: string; cachedAt: number }
+>();
+const SINGLE_IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
+const SINGLE_IMAGE_EMPTY_TTL_MS = 60 * 1000;
+
+function invalidateSingleImageRestCache(slug: string, code: string): void {
+  const cleanCode = String(code || '').trim().toLowerCase();
+  if (!cleanCode) return;
+  singleImageRestCache.delete(`${slug}__${cleanCode}`);
+}
+
+async function fetchSingleProductImageFromFirestoreRest(
+  slug: string,
+  code: string,
+  docIdHint?: string
+): Promise<{ img: string; img2?: string } | null> {
+  const { projectId, firestoreDatabaseId, apiKey: fbKey } = FIREBASE_SERVER_CONFIG;
+  if (!projectId || !firestoreDatabaseId) return null;
+
+  const cleanCode = String(code || '').trim();
+  const codeKey = cleanCode.toLowerCase();
+  const cacheKey = `${slug}__${codeKey}`;
+  const cached = singleImageRestCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.img || cached.img2 ? SINGLE_IMAGE_CACHE_TTL_MS : SINGLE_IMAGE_EMPTY_TTL_MS;
+    if (Date.now() - cached.cachedAt < ttl) {
+      return { img: cached.img, img2: cached.img2 };
+    }
+  }
+
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
+  const keyParam = fbKey ? `&key=${encodeURIComponent(fbKey)}` : '';
+  const sanitizedCode = cleanCode.replace(/\//g, '_');
+
+  const candidateIds = new Set<string>();
+  if (docIdHint && docIdHint.trim()) {
+    candidateIds.add(docIdHint.trim());
+  }
+  if (sanitizedCode) {
+    if (slug === 'gosen') {
+      candidateIds.add(sanitizedCode);
+      candidateIds.add(`gosen__${sanitizedCode}`);
+    } else if (isServerGyGAlias(slug)) {
+      candidateIds.add(`tiendagyg__${sanitizedCode}`);
+      candidateIds.add(`comercial-gyg__${sanitizedCode}`);
+      candidateIds.add(`comercialgyg__${sanitizedCode}`);
+    } else {
+      candidateIds.add(`${slug}__${sanitizedCode}`);
+      candidateIds.add(sanitizedCode);
+    }
+  }
+
+  for (const docId of candidateIds) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = `${base}/inventory/${encodeURIComponent(docId)}?mask.fieldPaths=img&mask.fieldPaths=img2${keyParam}`;
+      const resp = await fetch(url, { method: 'GET', signal: controller.signal });
+      if (!resp.ok) continue;
+      const docJson: any = await resp.json();
+      const parsed = parseFirestoreRestDoc(docJson);
+      if (!parsed) continue;
+      const img = typeof parsed.data.img === 'string' ? parsed.data.img.trim() : '';
+      const img2 = typeof parsed.data.img2 === 'string' && parsed.data.img2.trim()
+        ? parsed.data.img2.trim()
+        : undefined;
+      if (img || img2) {
+        singleImageRestCache.set(cacheKey, { img, img2, cachedAt: Date.now() });
+        const tenant = getTenantStore(slug);
+        if (tenant.inventory[codeKey]) {
+          tenant.inventory[codeKey] = {
+            ...tenant.inventory[codeKey],
+            ...(img ? { img } : {}),
+            ...(img2 ? { img2 } : {}),
+            _remoteImageHint: false,
+          };
+        }
+        return { img, img2 };
+      }
+      singleImageRestCache.set(cacheKey, { img: '', img2: undefined, cachedAt: Date.now() });
+      return { img: '', img2: undefined };
+    } catch {
+      // Try next candidate doc ID
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
+}
+
 function resolvePasswordWrite(
   incomingRaw: unknown,
   existingStored: unknown,
@@ -1984,19 +2124,41 @@ async function hydrateTenantDataFromFirestoreRest(
     'comercialgyghn',
   ];
 
+  const INVENTORY_META_PROJECTION_FIELDS = [
+    'companyId',
+    'code',
+    'name',
+    'category',
+    'supplier',
+    'size',
+    'color',
+    'colors',
+    'colorStocks',
+    'warehouseStocks',
+    'cost',
+    'price',
+    'creditPrice',
+    'discount',
+    'discountType',
+    'discountValue',
+    'stock',
+    'updatedAt',
+  ].map((fieldPath) => ({ fieldPath }));
+
   const fetchTenantCollectionDocs = async (
     colName: string,
     maxDocs = 4000
-  ): Promise<{ ok: boolean; docs: any[] }> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9500);
-    try {
-      const structuredQuery: Record<string, any> = {
+  ): Promise<{ ok: boolean; docs: any[]; projectedOnly?: boolean }> => {
+    const buildStructuredQuery = (projectedOnly: boolean): Record<string, any> => {
+      const sq: Record<string, any> = {
         from: [{ collectionId: colName }],
         limit: maxDocs,
       };
+      if (projectedOnly && colName === 'inventory') {
+        sq.select = { fields: INVENTORY_META_PROJECTION_FIELDS };
+      }
       if (isServerGyGAlias(slug)) {
-        structuredQuery.where = {
+        sq.where = {
           fieldFilter: {
             field: { fieldPath: 'companyId' },
             op: 'IN',
@@ -2009,7 +2171,7 @@ async function hydrateTenantDataFromFirestoreRest(
         };
       } else if (slug !== 'gosen') {
         const variants = Array.from(new Set([slug, targetSlug].filter(Boolean)));
-        structuredQuery.where = {
+        sq.where = {
           fieldFilter: {
             field: { fieldPath: 'companyId' },
             op: 'IN',
@@ -2021,23 +2183,42 @@ async function hydrateTenantDataFromFirestoreRest(
           },
         };
       }
+      return sq;
+    };
 
-      const resp = await fetch(`${base}:runQuery${keyQs}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ structuredQuery }),
-        signal: controller.signal,
-      });
-      if (!resp.ok) return { ok: false, docs: [] };
-      const json: any = await resp.json();
-      if (!Array.isArray(json)) return { ok: false, docs: [] };
-      const docs = json.filter((row: any) => row && row.document).map((row: any) => row.document);
-      return { ok: true, docs };
-    } catch {
-      return { ok: false, docs: [] };
-    } finally {
-      clearTimeout(timer);
+    const runQueryOnce = async (projectedOnly: boolean, timeoutMs: number) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(`${base}:runQuery${keyQs}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ structuredQuery: buildStructuredQuery(projectedOnly) }),
+          signal: controller.signal,
+        });
+        if (!resp.ok) return { ok: false, docs: [] as any[], projectedOnly };
+        const json: any = await resp.json();
+        if (!Array.isArray(json)) return { ok: false, docs: [] as any[], projectedOnly };
+        const docs = json.filter((row: any) => row && row.document).map((row: any) => row.document);
+        return { ok: true, docs, projectedOnly };
+      } catch {
+        return { ok: false, docs: [] as any[], projectedOnly };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    // Allow generous timeout for image-heavy inventories (e.g. 100MB+ inline base64)
+    const fullTimeoutMs = colName === 'inventory' ? 28000 : 12000;
+    const primaryRes = await runQueryOnce(false, fullTimeoutMs);
+    if (primaryRes.ok) return primaryRes;
+
+    // Fallback for huge inventories if full query times out: pull lightweight metadata immediately
+    // while /api/public/catalog/image streams each photo directly from Firestore on demand
+    if (colName === 'inventory') {
+      return await runQueryOnce(true, 10000);
     }
+    return primaryRes;
   };
 
   const fetchDocById = async (colName: string, docId: string) => {
@@ -2161,6 +2342,8 @@ async function hydrateTenantDataFromFirestoreRest(
           price: Number(parsed.data.price) || 0,
           stock: Number(parsed.data.stock) || 0,
           img: parsed.data.img || '',
+          img2: parsed.data.img2 || undefined,
+          ...(invQuery.projectedOnly ? { _remoteImageHint: true } : { _remoteImageHint: false }),
           updatedAt: fsEffectiveTs,
         };
         const prev = tenant.inventory[codeKey];
@@ -2176,6 +2359,7 @@ async function hydrateTenantDataFromFirestoreRest(
               ...fsItem,
               img: fsItem.img || prev.img || '',
               img2: fsItem.img2 || prev.img2 || undefined,
+              _remoteImageHint: Boolean(invQuery.projectedOnly && !prev.img && !fsItem.img),
               updatedAt: Math.max(fsEffectiveTs, prevTs),
             };
             if (
@@ -2185,14 +2369,20 @@ async function hydrateTenantDataFromFirestoreRest(
               nextItem.name !== prev.name ||
               nextItem.category !== prev.category ||
               nextItem.img !== prev.img ||
+              nextItem.img2 !== prev.img2 ||
               Number(nextItem.updatedAt) !== Number(prev.updatedAt)
             ) {
               tenant.inventory[codeKey] = nextItem;
               changed = true;
               changedScopes.add('inventory');
             }
-          } else if (!prev.img && fsItem.img) {
-            tenant.inventory[codeKey] = { ...prev, img: fsItem.img };
+          } else if ((!prev.img && fsItem.img) || (!prev.img2 && fsItem.img2)) {
+            tenant.inventory[codeKey] = {
+              ...prev,
+              img: prev.img || fsItem.img || '',
+              img2: prev.img2 || fsItem.img2 || undefined,
+              _remoteImageHint: false,
+            };
             changed = true;
             changedScopes.add('inventory');
           }
@@ -3270,26 +3460,38 @@ async function ensureTenantSettingsFromFirestoreRest(slug: string): Promise<void
 app.get('/api/public/catalog/image', async (req, res) => {
   const slug = normalizeServerCompanySlug(String(req.query.empresa || req.query.companyId || 'gosen'));
   const rawCode = String(req.query.code || '').trim();
+  const docIdParam = String(req.query.docId || '').trim();
   const slot = String(req.query.slot || '1') === '2' ? 'img2' : 'img';
-  if (!rawCode) {
+  if (!rawCode && !docIdParam) {
     return res.status(400).end();
   }
 
-  let tenant = getTenantStore(slug);
-  if (Object.keys(tenant.inventory || {}).length === 0) {
-    await hydrateTenantDataFromFirestoreRest(slug, false).catch(() => {});
-    tenant = getTenantStore(slug);
-  }
-
+  const tenant = getTenantStore(slug);
   const codeKey = rawCode.toLowerCase();
-  let product = tenant.inventory?.[codeKey];
-  if (!product) {
+  let product = codeKey ? tenant.inventory?.[codeKey] : undefined;
+  if (!product && codeKey) {
     product = Object.values(tenant.inventory || {}).find(
       (p: any) => String(p?.code || '').trim().toLowerCase() === codeKey
     );
   }
 
-  const rawImg = String(product?.[slot] || '').trim();
+  let rawImg = String(product?.[slot] || '').trim();
+  if (isHubProxyImageUrl(rawImg)) {
+    rawImg = '';
+  }
+
+  // Fast ~80ms single-document Firestore fallback on cold start or projected-metadata hydration
+  if (!rawImg) {
+    const fetched = await fetchSingleProductImageFromFirestoreRest(
+      slug,
+      rawCode,
+      docIdParam || product?.id
+    );
+    if (fetched) {
+      rawImg = String((slot === 'img2' ? fetched.img2 : fetched.img) || '').trim();
+    }
+  }
+
   if (!rawImg) {
     return res.status(404).end();
   }
@@ -3364,20 +3566,18 @@ app.get('/api/public/catalog', async (req, res) => {
     catalogHeaderBg: rawSettings.catalogHeaderBg || undefined,
   };
 
-  const toLightweightImageUrl = (rawVal: any, code: string, slot: 1 | 2): string => {
-    const val = String(rawVal || '').trim();
-    if (!val) return '';
-    // Keep external/static URLs directly, convert bulky inline base64 into lightweight lazy endpoint URLs
-    if (val.startsWith('data:image/')) {
-      return `/api/public/catalog/image?empresa=${encodeURIComponent(slug)}&code=${encodeURIComponent(code)}&slot=${slot}`;
-    }
-    return val;
-  };
-
   const items = cleanAndDeduplicateTenantInventory(tenant).map((p: any) => {
     const code = String(p.code || '').trim();
-    const imgUrl = toLightweightImageUrl(p.img, code, 1);
-    const img2Url = toLightweightImageUrl(p.img2, code, 2);
+    const imgUrl = toLightweightServerImageUrl(
+      p.img,
+      slug,
+      code,
+      p.id,
+      1,
+      p.updatedAt,
+      Boolean(p._remoteImageHint)
+    );
+    const img2Url = toLightweightServerImageUrl(p.img2, slug, code, p.id, 2, p.updatedAt, false);
     return {
       id: p.id,
       companyId: slug,
@@ -3616,7 +3816,10 @@ app.get('/api/cloud-sync/snapshot', requireAuthSession, async (req, res) => {
     };
 
     if (includeScope('inventory')) {
-      response.inventory = cleanAndDeduplicateTenantInventory(tenant);
+      response.inventory = serializeInventoryWithLightweightImages(
+        cleanAndDeduplicateTenantInventory(tenant),
+        slug
+      );
     }
     if (includeScope('suppliers')) {
       response.suppliers = Object.values(tenant.suppliers).sort((a, b) =>
@@ -3704,7 +3907,7 @@ app.get('/api/cloud-sync/status', requireAuthSession, (req, res) => {
 });
 
 // 2. Bidirectional Inventory Sync (merges client items + upserts + tombstones with server)
-app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
+app.post('/api/cloud-sync/inventory', requireAuthSession, async (req, res) => {
   try {
     const {
       companyId,
@@ -3718,6 +3921,12 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
 
     const slug = normalizeServerCompanySlug(companyId);
     if (!assertTenantAccess(req, res, slug)) return;
+
+    // Ensure server has hydrated authoritative Firestore inventory (including images) before merging client cache
+    if (!hydratedTenantTimestamps.has(slug)) {
+      await hydrateTenantDataFromFirestoreRest(slug, false).catch(() => {});
+    }
+
     const tenant = getTenantStore(slug);
     const isGyG = isServerGyGAlias(slug);
     let changed = false;
@@ -3797,6 +4006,9 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
       const existingTs = Number(existing?.updatedAt) || 0;
       const isServerCloudHydrated = hydratedTenantTimestamps.has(slug);
 
+      const safeIncomingImg = isHubProxyImageUrl(safeItem.img) ? '' : String(safeItem.img || '').trim();
+      const safeIncomingImg2 = isHubProxyImageUrl(safeItem.img2) ? '' : String(safeItem.img2 || '').trim();
+
       if (!existing) {
         // Prevent stale client caches (non-upsert items) from resurrecting deleted/recoded SKUs once cloud-hydrated
         if (!isUpsert && !unsyncedSet.has(codeKey) && isServerCloudHydrated) {
@@ -3814,11 +4026,14 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
           cost: Number(safeItem.cost) || 0,
           price: Number(safeItem.price) || 0,
           stock: Number(safeItem.stock) || 0,
-          img: safeItem.img || '',
+          img: safeIncomingImg,
+          ...(safeIncomingImg2 ? { img2: safeIncomingImg2 } : {}),
           updatedAt: incomingTs || Date.now(),
         };
         changed = true;
       } else {
+        const safeExistingImg = isHubProxyImageUrl(existing.img) ? '' : String(existing.img || '').trim();
+        const safeExistingImg2 = isHubProxyImageUrl(existing.img2) ? '' : String(existing.img2 || '').trim();
         const shouldPreferIncoming =
           unsyncedSet.has(codeKey) ||
           (isUpsert && incomingTs >= existingTs) ||
@@ -3828,10 +4043,11 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
             (Number(safeItem.stock) !== Number(existing.stock) ||
               Number(safeItem.price) !== Number(existing.price) ||
               String(safeItem.name).trim() !== String(existing.name).trim() ||
-              (!existing.img && Boolean(safeItem.img))));
+              (!safeExistingImg && Boolean(safeIncomingImg))));
 
         const winner = shouldPreferIncoming ? safeItem : existing;
-        const bestImg = safeItem.img || existing.img || '';
+        const bestImg = safeIncomingImg || safeExistingImg || '';
+        const bestImg2 = safeIncomingImg2 || safeExistingImg2 || undefined;
         const bestWarehouseStocks =
           (shouldPreferIncoming ? safeItem.warehouseStocks : existing.warehouseStocks) ||
           safeItem.warehouseStocks ||
@@ -3861,6 +4077,7 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
           ...(bestWarehouseStocks ? { warehouseStocks: bestWarehouseStocks } : {}),
           ...(bestColorStocks ? { colorStocks: bestColorStocks } : {}),
           img: bestImg,
+          ...(bestImg2 ? { img2: bestImg2 } : { img2: undefined }),
           updatedAt: Math.max(incomingTs, existingTs, 1),
         };
 
@@ -3870,6 +4087,7 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
           mergedItem.cost !== existing.cost ||
           mergedItem.stock !== existing.stock ||
           mergedItem.img !== existing.img ||
+          mergedItem.img2 !== existing.img2 ||
           JSON.stringify(mergedItem.warehouseStocks || {}) !==
             JSON.stringify(existing.warehouseStocks || {}) ||
           JSON.stringify(mergedItem.colorStocks || {}) !==
@@ -3907,7 +4125,7 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, (req, res) => {
     return res.json({
       ok: true,
       companyId: slug,
-      items: mergedList,
+      items: serializeInventoryWithLightweightImages(mergedList, slug),
       explicitDeletedCodes: tenant.explicitDeletedCodes,
       deletedCodes: tenant.deletedCodes,
       deletedIds: tenant.deletedIds,
@@ -3928,11 +4146,19 @@ app.post('/api/cloud-sync/product-save', requireAuthSession, (req, res) => {
     const tenant = getTenantStore(slug);
     const now = Date.now();
 
+    let renamedPrevImg = '';
+    let renamedPrevImg2: string | undefined = undefined;
     if (oldCode) {
       const cleanOld = String(oldCode).trim().toLowerCase();
       const cleanNew = String(product?.code || '').trim().toLowerCase();
       if (cleanOld && isSafeRecordKey(cleanOld) && cleanOld !== cleanNew) {
+        const oldEntry = tenant.inventory[cleanOld];
+        if (oldEntry) {
+          if (oldEntry.img && !isHubProxyImageUrl(oldEntry.img)) renamedPrevImg = oldEntry.img;
+          if (oldEntry.img2 && !isHubProxyImageUrl(oldEntry.img2)) renamedPrevImg2 = oldEntry.img2;
+        }
         delete tenant.inventory[cleanOld];
+        invalidateSingleImageRestCache(slug, cleanOld);
         if (!tenant.explicitDeletedCodes.includes(cleanOld)) {
           tenant.explicitDeletedCodes.push(cleanOld);
         }
@@ -3942,6 +4168,7 @@ app.post('/api/cloud-sync/product-save', requireAuthSession, (req, res) => {
       }
     }
 
+    const isSingleExplicitSave = Boolean(product) && !Array.isArray(products);
     const listToSave = Array.isArray(products) ? products : product ? [product] : [];
     for (const rawP of listToSave) {
       if (!rawP || typeof rawP !== 'object' || !rawP.code) continue;
@@ -3952,13 +4179,45 @@ app.post('/api/cloud-sync/product-save', requireAuthSession, (req, res) => {
       tenant.explicitDeletedCodes = tenant.explicitDeletedCodes.filter((c) => c !== codeKey);
       tenant.deletedCodes = tenant.deletedCodes.filter((c) => c !== codeKey);
       const prev = tenant.inventory[codeKey];
+      const prevRealImg = prev?.img && !isHubProxyImageUrl(prev.img) ? prev.img : renamedPrevImg;
+      const prevRealImg2 =
+        prev?.img2 && !isHubProxyImageUrl(prev.img2) ? prev.img2 : renamedPrevImg2;
+
+      let resolvedImg: string;
+      if (isHubProxyImageUrl(p.img)) {
+        resolvedImg = prevRealImg || '';
+      } else if (typeof p.img === 'string' && p.img.trim()) {
+        resolvedImg = p.img.trim();
+        invalidateSingleImageRestCache(slug, codeKey);
+      } else if (isSingleExplicitSave && 'img' in p && p.img === '') {
+        resolvedImg = '';
+        invalidateSingleImageRestCache(slug, codeKey);
+      } else {
+        resolvedImg = prevRealImg || '';
+      }
+
+      let resolvedImg2: string | undefined;
+      if (isHubProxyImageUrl(p.img2)) {
+        resolvedImg2 = prevRealImg2;
+      } else if (typeof p.img2 === 'string' && p.img2.trim()) {
+        resolvedImg2 = p.img2.trim();
+        invalidateSingleImageRestCache(slug, codeKey);
+      } else if (isSingleExplicitSave && 'img2' in p && p.img2 === '') {
+        resolvedImg2 = undefined;
+        invalidateSingleImageRestCache(slug, codeKey);
+      } else {
+        resolvedImg2 = prevRealImg2;
+      }
+
       tenant.inventory[codeKey] = {
         ...(prev || {}),
         ...p,
         companyId: slug,
         code: cleanCode,
         name: String(p.name || prev?.name || '').trim(),
-        img: p.img || prev?.img || '',
+        img: resolvedImg,
+        img2: resolvedImg2,
+        _remoteImageHint: false,
         updatedAt: now,
       };
     }
