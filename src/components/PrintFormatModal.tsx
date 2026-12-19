@@ -992,7 +992,7 @@ export const PrintFormatModal: React.FC<PrintFormatModalProps> = ({
                 : selectedFormat === '80mm'
                 ? 'w-[340px] p-4 font-mono text-xs'
                 : selectedFormat === 'half-letter'
-                ? 'w-full max-w-[520px] p-4 sm:p-5 text-xs'
+                ? 'w-full max-w-2xl p-5 sm:p-6 text-xs'
                 : 'w-full max-w-3xl p-5 sm:p-8 text-xs'
             }`}
           >

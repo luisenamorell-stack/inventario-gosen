@@ -268,10 +268,10 @@ export function printTicketDomElementWithFallbackCss(
     : is80
     ? 'size: 80mm auto; margin: 0mm;'
     : format === 'half-letter'
-    ? 'size: 5.5in 8.5in; margin: 6mm;'
+    ? 'size: letter portrait; margin: 6mm;'
     : 'size: letter portrait; margin: 8mm;';
 
-  const targetWidthCss = is58 ? '54mm' : is80 ? '74mm' : format === 'half-letter' ? '128mm' : '100%';
+  const targetWidthCss = is58 ? '54mm' : is80 ? '74mm' : '100%';
 
   let styleEl = document.getElementById('gosen-universal-ticket-print-css') as HTMLStyleElement | null;
   if (!styleEl) {
