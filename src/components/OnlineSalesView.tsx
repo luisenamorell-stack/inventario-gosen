@@ -986,7 +986,7 @@ export const OnlineSalesView: React.FC<OnlineSalesViewProps> = ({
   <meta charset="UTF-8" />
   <title>Guía de Envío ${sale.saleNumber}</title>
   <style>
-    @page { margin: 8mm; }
+    @page { size: 5.5in 8.5in; margin: 8mm; }
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
       color: #0f172a;

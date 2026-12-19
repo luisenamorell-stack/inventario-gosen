@@ -46,6 +46,7 @@ import {
   Settings2,
   Share2,
   ExternalLink,
+  MessageCircle,
 } from 'lucide-react';
 
 interface PrinterConnectionManagerProps {
@@ -756,6 +757,8 @@ interface PrintFormatModalProps {
   defaultFormat?: PrinterPaperFormat;
   buildHtml: (format: PrinterPaperFormat) => string;
   onDownloadPdf: (format: PrinterPaperFormat) => void;
+  onSendWhatsApp?: () => void;
+  whatsAppLabel?: string;
   showToast?: (message: string, type: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
@@ -768,6 +771,8 @@ export const PrintFormatModal: React.FC<PrintFormatModalProps> = ({
   defaultFormat,
   buildHtml,
   onDownloadPdf,
+  onSendWhatsApp,
+  whatsAppLabel = 'Enviar WhatsApp',
   showToast,
 }) => {
   const [selectedFormat, setSelectedFormat] = useState<PrinterPaperFormat>(() =>
@@ -987,7 +992,7 @@ export const PrintFormatModal: React.FC<PrintFormatModalProps> = ({
                 : selectedFormat === '80mm'
                 ? 'w-[340px] p-4 font-mono text-xs'
                 : selectedFormat === 'half-letter'
-                ? 'w-full max-w-2xl p-5 sm:p-6 text-xs'
+                ? 'w-full max-w-[520px] p-4 sm:p-5 text-xs'
                 : 'w-full max-w-3xl p-5 sm:p-8 text-xs'
             }`}
           >
@@ -1021,6 +1026,18 @@ export const PrintFormatModal: React.FC<PrintFormatModalProps> = ({
                 {isSharingToPrinter ? 'Abriendo...' : 'App Móvil'}
               </span>
             </button>
+
+            {onSendWhatsApp && (
+              <button
+                type="button"
+                onClick={onSendWhatsApp}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer shadow-xs transition-all whitespace-nowrap shrink-0"
+                title="Enviar comprobante por WhatsApp al cliente"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>{whatsAppLabel}</span>
+              </button>
+            )}
 
             <button
               type="button"

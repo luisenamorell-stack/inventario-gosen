@@ -80,6 +80,9 @@ import {
   downloadShiftArqueoPdf,
   buildCreditStatementHtml,
   downloadCreditStatementPdf,
+  buildCreditCancelledInvoiceHtml,
+  downloadCreditCancelledInvoicePdf,
+  getCreditCancellationDateLabel,
   buildCreditPortfolioReportHtml,
   downloadCreditPortfolioReportPdf,
   buildIncomeStatementHtml,
@@ -162,6 +165,8 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
   // Print & PDF Modal States
   const [shiftForPrintModal, setShiftForPrintModal] = useState<CashRegisterShift | null>(null);
   const [creditSaleForPrintModal, setCreditSaleForPrintModal] = useState<SaleRecord | null>(null);
+  const [cancelledInvoiceSaleForModal, setCancelledInvoiceSaleForModal] = useState<SaleRecord | null>(null);
+  const [showCancelledSectionExpanded, setShowCancelledSectionExpanded] = useState<boolean>(true);
   const [showCreditPortfolioPrintModal, setShowCreditPortfolioPrintModal] = useState<boolean>(false);
   const [showIncomeStatementPrintModal, setShowIncomeStatementPrintModal] = useState<boolean>(false);
 
@@ -955,6 +960,7 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
     let totalReceivable = 0;
     let totalCollectedFromCredits = 0;
     let pendingAccountsCount = 0;
+    let paidAccountsCount = 0;
     let overdueCount = 0;
     let dueTodayCount = 0;
     let upcomingCount = 0;
@@ -966,6 +972,11 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
     const alertSales: Array<{
       sale: SaleRecord;
       analytics: ReturnType<typeof getSaleCreditAnalytics>;
+    }> = [];
+    const cancelledSales: Array<{
+      sale: SaleRecord;
+      analytics: ReturnType<typeof getSaleCreditAnalytics>;
+      cancelledAtTs: number;
     }> = [];
 
     creditSales.forEach((s) => {
@@ -995,6 +1006,18 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
           upcomingCount += 1;
           alertSales.push({ sale: s, analytics: a });
         }
+      } else {
+        paidAccountsCount += 1;
+        const latestPaymentTs = (s.creditPayments || []).reduce(
+          (maxTs, cp) => Math.max(maxTs, Number(cp.timestamp) || 0),
+          0
+        );
+        const cancelledAtTs = Math.max(
+          Number(s.creditSettlement?.settledAt) || 0,
+          latestPaymentTs,
+          Number(s.timestamp) || 0
+        );
+        cancelledSales.push({ sale: s, analytics: a, cancelledAtTs });
       }
     });
 
@@ -1004,10 +1027,14 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
       return rank[x.analytics.alertStatus] - rank[y.analytics.alertStatus];
     });
 
+    // Sort cancelled accounts: most recently cancelled first
+    cancelledSales.sort((x, y) => y.cancelledAtTs - x.cancelledAtTs);
+
     return {
       totalReceivable,
       totalCollectedFromCredits,
       pendingAccountsCount,
+      paidAccountsCount,
       overdueCount,
       dueTodayCount,
       upcomingCount,
@@ -1018,6 +1045,7 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
       accountsInProfitZoneCount,
       accountsRecoveringCostCount,
       alertSales,
+      cancelledSales,
     };
   }, [creditSales, creditAccountControls, inventoryCostMap]);
 
@@ -2418,9 +2446,12 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
       setAboneNotes('');
       setAboneNextDate('');
       setAboneIsHistorical(false);
+      if (newRemainingBalance <= 0.01) {
+        setCancelledInvoiceSaleForModal(updatedSale);
+      }
       showToast(
         newRemainingBalance <= 0.01
-          ? `¡Cuenta de ${updatedSale.customerName} liquidada en su totalidad!`
+          ? `¡Cuenta de ${updatedSale.customerName} cancelada al 100%! Factura de Cancelado lista para entregar.`
           : crossedIntoProfit
           ? `Abono registrado. ¡Precio Costo (L. ${analyticsBefore.totalCost.toFixed(2)}) 100% recuperado! Los L. ${newRemainingBalance.toFixed(2)} que restan son 100% GANANCIA.`
           : `${useHistoricalAbone ? 'Abono histórico' : 'Abono'} de L. ${newAbone.amount.toFixed(2)} registrado. Nuevo saldo: L. ${newRemainingBalance.toFixed(2)}${
@@ -2619,16 +2650,15 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
       setSelectedSaleForSettle(null);
       setSettlePayoffInput('');
       setSettleNotes('');
+      setCancelledInvoiceSaleForModal(updatedSale);
       showToast(
         discountAmount > 0
-          ? `¡Crédito de ${settledCustomer} finiquitado${
+          ? `¡Crédito de ${settledCustomer} cancelado${
               settlePaidWithin3Months ? ' (pago en 3 meses)' : ''
-            }! Pago hoy: L. ${payoffToday.toFixed(2)} · Descuento aplicado: L. ${discountAmount.toFixed(
+            }! Factura de Cancelado lista · Desc. aplicado: L. ${discountAmount.toFixed(2)}.`
+          : `¡Crédito de ${settledCustomer} cancelado al 100% (L. ${payoffToday.toFixed(
               2
-            )}.`
-          : `¡Crédito de ${settledCustomer} finiquitado en su totalidad (L. ${payoffToday.toFixed(
-              2
-            )})!`,
+            )})! Factura de Cancelado lista.`,
         'success'
       );
     } catch (err) {
@@ -2639,12 +2669,69 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
     }
   };
 
+  const handleSendCancelledInvoiceWhatsApp = (sale: SaleRecord) => {
+    const paid = Number(sale.amountPaid) || Number(sale.total) || 0;
+    const storeTitle = (storeSettings.storeName || 'NUESTRA TIENDA').toUpperCase();
+    const cancelledDate = getCreditCancellationDateLabel(sale);
+    const settlement = sale.creditSettlement;
+    const discountAmt = Number(settlement?.discountAmount || 0);
+    const originalTotal = Number(settlement?.originalCreditTotal ?? sale.total) || 0;
+
+    let msg = `✅ *FACTURA DE CANCELACIÓN DE CRÉDITO — CANCELADO*\n`;
+    msg += `*${storeTitle}*\n`;
+    msg += `━━━━━━━━━━━━━━━━━━━━━\n`;
+    msg += `👤 *Cliente:* ${sale.customerName || 'Estimado Cliente'}\n`;
+    msg += `📄 *Factura N°:* ${sale.saleNumber}\n`;
+    msg += `📅 *Fecha de Compra:* ${sale.date}\n`;
+    msg += `🏁 *Fecha de Cancelación:* ${cancelledDate}\n`;
+    msg += `\n🛍️ *Artículos Cancelados:*\n`;
+    (sale.items || []).forEach((it) => {
+      msg += `• ${it.quantity}x ${it.name} — L. ${it.subtotal.toFixed(2)}\n`;
+    });
+    if ((sale.creditPayments || []).length > 0) {
+      msg += `\n📋 *Historial de Abonos (${sale.creditPayments!.length}):*\n`;
+      sale.creditPayments!.forEach((cp, idx) => {
+        msg += `  ${idx + 1}. ${cp.date} — L. ${cp.amount.toFixed(2)}\n`;
+      });
+    }
+    msg += `━━━━━━━━━━━━━━━━━━━━━\n`;
+    if (discountAmt > 0) {
+      msg += `💰 *Total Crédito Original:* L. ${originalTotal.toFixed(2)}\n`;
+      msg += `🎁 *Descuento Finiquito${settlement?.paidWithin3Months ? ' (3 meses)' : ''}:* - L. ${discountAmt.toFixed(2)}\n`;
+      msg += `🧾 *Total Final Acordado:* L. ${sale.total.toFixed(2)}\n`;
+    } else {
+      msg += `💰 *Total Factura:* L. ${sale.total.toFixed(2)}\n`;
+    }
+    msg += `✅ *Total Pagado:* L. ${paid.toFixed(2)}\n`;
+    msg += `🟢 *SALDO PENDIENTE:* *L. 0.00 (CANCELADO)*\n`;
+    msg += `━━━━━━━━━━━━━━━━━━━━━\n`;
+    msg += `Se hace constar que su cuenta de crédito queda cancelada en su totalidad. ¡Gracias por su puntualidad y confianza!`;
+
+    void recordCollectionNoticeLog(
+      sale,
+      'statement',
+      'whatsapp',
+      `Factura de Cancelado enviada por WhatsApp (${cancelledDate})`
+    );
+
+    const rawPhone = (sale.customerPhone || '').replace(/\D/g, '');
+    const finalPhone = rawPhone.length === 8 ? `504${rawPhone}` : rawPhone;
+    const url = finalPhone
+      ? `https://wa.me/${finalPhone}?text=${encodeURIComponent(msg)}`
+      : `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
   const handleSendCreditReminderWhatsApp = (
     sale: SaleRecord,
     templateType: CreditCollectionNoticeLog['noticeType'] = 'statement'
   ) => {
     const a = getSaleCreditAnalytics(sale);
     const bal = a.balanceDue;
+    if (templateType === 'statement' && bal <= 0.01) {
+      handleSendCancelledInvoiceWhatsApp(sale);
+      return;
+    }
     const paid = a.paid;
     const storeTitle = (storeSettings.storeName || 'NUESTRA TIENDA').toUpperCase();
     const quotaText =
@@ -5401,11 +5488,11 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
                   onClick={() => setCreditFilter('paid')}
                   className={`min-h-[36px] sm:min-h-0 px-2.5 py-1.5 rounded-lg font-bold cursor-pointer transition-all whitespace-nowrap shrink-0 ${
                     creditFilter === 'paid'
-                      ? 'bg-teal-700 text-white shadow-2xs'
+                      ? 'bg-emerald-700 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Pagadas
+                  Canceladas ({creditPortfolioStats.paidAccountsCount})
                 </button>
                 <button
                   type="button"
@@ -5506,6 +5593,99 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
                 </button>
               </div>
             </div>
+          )}
+
+          {/* ==================== SECCIÓN VISIBLE: CRÉDITOS CANCELADOS (LISTOS PARA FACTURA DE CANCELADO) ==================== */}
+          {creditPortfolioStats.paidAccountsCount > 0 && creditFilter !== 'paid' && (
+            <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Clientes Cancelados · Listos para Factura de Cancelado
+                    </h3>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    {creditPortfolioStats.paidAccountsCount} cuenta(s) liquidada(s) al 100% · Emite la factura con sello CANCELADO en cualquier momento
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setCreditFilter('paid')}
+                    className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    Ver todas ({creditPortfolioStats.paidAccountsCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCancelledSectionExpanded((prev) => !prev)}
+                    className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    {showCancelledSectionExpanded ? 'Ocultar' : 'Mostrar'}
+                  </button>
+                </div>
+              </div>
+
+              {showCancelledSectionExpanded && (
+                <div className="divide-y divide-slate-100">
+                  {creditPortfolioStats.cancelledSales.slice(0, 4).map(({ sale, analytics }) => {
+                    const cancelledDate = getCreditCancellationDateLabel(sale);
+                    return (
+                      <div
+                        key={`cancelled_banner_${sale.id}`}
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            <span className="text-sm font-bold text-slate-900 truncate">
+                              {sale.customerName || 'Cliente'}
+                            </span>
+                            <span className="text-xs font-semibold text-emerald-700">
+                              Cancelado
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5 tabular-nums">
+                            <span className="font-mono text-slate-600">{sale.saleNumber}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>Liquidado: {cancelledDate}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              Pagado: <strong className="text-slate-800">L. {analytics.paid.toFixed(2)}</strong>
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-emerald-700 font-semibold">Saldo L. 0.00</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setCancelledInvoiceSaleForModal(sale)}
+                            className="flex-1 sm:flex-none min-h-[40px] sm:min-h-[36px] px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                            title="Abrir vista previa, imprimir o descargar PDF de la Factura de Cancelado"
+                          >
+                            <Receipt className="w-3.5 h-3.5 shrink-0" />
+                            <span>Factura de Cancelado</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSendCancelledInvoiceWhatsApp(sale)}
+                            className="min-h-[40px] sm:min-h-[36px] px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-emerald-700 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                            title="Enviar Factura de Cancelado por WhatsApp al cliente"
+                          >
+                            <WhatsAppIcon className="w-3.5 h-3.5 fill-emerald-600 shrink-0" />
+                            <span>WhatsApp</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           )}
 
           {/* ==================== EMBEDDED MAP: UBICACIÓN DE CLIENTES CON CRÉDITO ==================== */}
@@ -6446,6 +6626,18 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
 
                     {/* Actions */}
                     <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      {isPaid && (
+                        <button
+                          type="button"
+                          onClick={() => setCancelledInvoiceSaleForModal(sale)}
+                          className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-95 whitespace-nowrap shrink-0"
+                          title="Imprimir, descargar PDF o enviar por WhatsApp la Factura con sello CANCELADO"
+                        >
+                          <Receipt className="w-4 h-4 shrink-0" />
+                          <span>Factura de Cancelado</span>
+                        </button>
+                      )}
+
                       {!isPaid && (
                         <button
                           type="button"
@@ -6471,11 +6663,15 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => handleSendCreditReminderWhatsApp(sale, 'statement')}
+                        onClick={() =>
+                          isPaid
+                            ? handleSendCancelledInvoiceWhatsApp(sale)
+                            : handleSendCreditReminderWhatsApp(sale, 'statement')
+                        }
                         className="min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
                       >
                         <WhatsAppIcon className="w-4 h-4 fill-white shrink-0" />
-                        <span>WhatsApp</span>
+                        <span>{isPaid ? 'WhatsApp Cancelado' : 'WhatsApp'}</span>
                       </button>
 
                       <button
@@ -9201,6 +9397,28 @@ export const POSFinanceTabs: React.FC<POSFinanceTabsProps> = ({
               onDownloadPdf={() =>
                 downloadCreditStatementPdf(creditSaleForPrintModal, storeSettings)
               }
+              showToast={showToast}
+            />
+          )}
+
+          {/* Multi-Printer, PDF & WhatsApp Modal for Factura de Cancelado (Paid-in-Full Credit) */}
+          {cancelledInvoiceSaleForModal && (
+            <PrintFormatModal
+              isOpen={Boolean(cancelledInvoiceSaleForModal)}
+              onClose={() => setCancelledInvoiceSaleForModal(null)}
+              title={`Factura de Cancelado — ${cancelledInvoiceSaleForModal.customerName || 'Cliente'}`}
+              subtitle={`Factura ${cancelledInvoiceSaleForModal.saleNumber} · Liquidado ${getCreditCancellationDateLabel(cancelledInvoiceSaleForModal)}`}
+              storeSettings={storeSettings}
+              buildHtml={(fmt) =>
+                buildCreditCancelledInvoiceHtml(cancelledInvoiceSaleForModal, storeSettings, fmt)
+              }
+              onDownloadPdf={() =>
+                downloadCreditCancelledInvoicePdf(cancelledInvoiceSaleForModal, storeSettings)
+              }
+              onSendWhatsApp={() =>
+                handleSendCancelledInvoiceWhatsApp(cancelledInvoiceSaleForModal)
+              }
+              whatsAppLabel="WhatsApp"
               showToast={showToast}
             />
           )}

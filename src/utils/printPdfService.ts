@@ -66,10 +66,10 @@ export const PRINTER_FORMAT_OPTIONS: PrinterFormatOption[] = [
   },
   {
     id: 'half-letter',
-    label: 'Media Carta / Factura Comercial',
+    label: 'Media Carta / Factura Comercial (Vertical)',
     shortLabel: 'Media Carta',
-    dimensions: '8.5" × 5.5" (216 × 140 mm)',
-    description: 'Formato factura ejecutiva de mostrador a media página con tabla completa y firmas.',
+    dimensions: '5.5" × 8.5" (140 × 216 mm Vertical)',
+    description: 'Formato factura vertical de mostrador a media página con tabla completa y firmas.',
     printerTypes: 'Láser / Inyección / Matricial',
   },
   {
@@ -458,7 +458,7 @@ export async function shareHtmlDocumentAsPdfToPrinterApp(
   const isHalfLetter = format === 'half-letter';
 
   const doc = new jsPDF({
-    orientation: isHalfLetter ? 'landscape' : 'portrait',
+    orientation: 'portrait',
     unit: 'mm',
     format: isThermal58
       ? [58, 210]
@@ -471,7 +471,7 @@ export async function shareHtmlDocumentAsPdfToPrinterApp(
 
   const storeName = (storeSettings?.storeName || 'TIENDA GOSÉN').toUpperCase();
   const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = isThermal58 ? 3 : isThermal80 ? 4 : 12;
+  const margin = isThermal58 ? 3 : isThermal80 ? 4 : isHalfLetter ? 8 : 12;
 
   // Header
   let y = margin + 4;
@@ -584,9 +584,9 @@ function triggerSystemPrintNow(
     baseFontSize = '12px';
     fontFamily = "'Courier New', Courier, monospace";
   } else if (isHalfLetter) {
-    pageSizeCss = 'size: 8.5in 5.5in; margin: 8mm;';
-    containerMaxWidth = '740px';
-    baseFontSize = '11.5px';
+    pageSizeCss = 'size: 5.5in 8.5in; margin: 8mm;';
+    containerMaxWidth = '500px';
+    baseFontSize = '10.5px';
   }
 
   const sharedCss = `
@@ -699,6 +699,9 @@ function triggerSystemPrintNow(
     document.head.appendChild(portalStyle);
   }
   portalStyle.textContent = `
+    @page {
+      ${pageSizeCss}
+    }
     #gosen-print-portal {
       display: none;
     }
@@ -743,8 +746,8 @@ function triggerSystemPrintNow(
   printIframe.style.position = 'fixed';
   printIframe.style.left = '-9999px';
   printIframe.style.top = '0';
-  printIframe.style.width = isThermal58 ? '58mm' : isThermal80 ? '80mm' : '794px';
-  printIframe.style.height = '1123px';
+  printIframe.style.width = isThermal58 ? '58mm' : isThermal80 ? '80mm' : isHalfLetter ? '528px' : '794px';
+  printIframe.style.height = isHalfLetter ? '816px' : '1123px';
   printIframe.style.border = '0';
   printIframe.style.opacity = '0';
   printIframe.style.pointerEvents = 'none';
@@ -918,6 +921,8 @@ function hexToRgbTuple(
 
 function drawExecutivePdfHeader(doc: jsPDF, opts: ExecutiveHeaderOptions): number {
   const pageWidth = doc.internal.pageSize.getWidth();
+  const isCompactPage = pageWidth < 170;
+  const marginX = isCompactPage ? 8 : 14;
   const tpl = getEffectiveInvoiceTemplate(opts.storeSettings);
   const accent = opts.accentRgb || hexToRgbTuple(tpl.accentColor, [4, 120, 87]);
   const storeName = (opts.storeSettings.storeName || 'TIENDA GOSÉN').toUpperCase();
@@ -930,29 +935,32 @@ function drawExecutivePdfHeader(doc: jsPDF, opts: ExecutiveHeaderOptions): numbe
     doc.rect(0, 4.5, pageWidth, 1.5, 'F');
   }
 
-  let y = 11;
+  let y = isCompactPage ? 10 : 11;
   const logoData = tpl.showLogo ? getCachedLogoDataUrl(opts.storeSettings) : null;
-  const logoBoxSize = 18;
-  const textStartX = tpl.showLogo ? 14 + logoBoxSize + 4 : 14;
+  const logoBoxSize = isCompactPage ? 13 : 18;
+  const textStartX = tpl.showLogo ? marginX + logoBoxSize + (isCompactPage ? 2.5 : 4) : marginX;
+  const boxWidth = isCompactPage ? 46 : 74;
+  const boxX = pageWidth - marginX - boxWidth;
+  const leftMaxWidth = Math.max(40, boxX - textStartX - 3);
 
   // Draw Logo or Executive Monogram Emblem
   if (tpl.showLogo) {
     doc.setDrawColor(226, 232, 240);
     doc.setFillColor(248, 250, 252);
-    doc.roundedRect(14, y - 2, logoBoxSize, logoBoxSize, 2.5, 2.5, 'FD');
+    doc.roundedRect(marginX, y - 2, logoBoxSize, logoBoxSize, 2.5, 2.5, 'FD');
 
     let logoDrawn = false;
     if (logoData) {
       try {
-        doc.addImage(logoData, 'PNG', 15, y - 1, logoBoxSize - 2, logoBoxSize - 2, undefined, 'FAST');
+        doc.addImage(logoData, 'PNG', marginX + 1, y - 1, logoBoxSize - 2, logoBoxSize - 2, undefined, 'FAST');
         logoDrawn = true;
       } catch {}
     }
     if (!logoDrawn) {
       doc.setFillColor(accent[0], accent[1], accent[2]);
-      doc.roundedRect(15.2, y - 0.8, logoBoxSize - 2.4, logoBoxSize - 2.4, 2, 2, 'F');
+      doc.roundedRect(marginX + 1.2, y - 0.8, logoBoxSize - 2.4, logoBoxSize - 2.4, 2, 2, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
+      doc.setFontSize(isCompactPage ? 8.5 : 11);
       doc.setTextColor(255, 255, 255);
       const initials = storeName
         .split(' ')
@@ -960,94 +968,103 @@ function drawExecutivePdfHeader(doc: jsPDF, opts: ExecutiveHeaderOptions): numbe
         .slice(0, 2)
         .map((w) => w[0])
         .join('');
-      doc.text(initials || 'TG', 14 + logoBoxSize / 2, y + 8.5, { align: 'center' });
+      doc.text(initials || 'TG', marginX + logoBoxSize / 2, y + (isCompactPage ? 5.8 : 8.5), { align: 'center' });
     }
   }
 
   // Store Identity Block (Left)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14.5);
+  doc.setFontSize(isCompactPage ? 10.5 : 14.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(storeName, textStartX, y + 3.5);
+  const nameLines = doc.splitTextToSize(storeName, leftMaxWidth);
+  doc.text(nameLines, textStartX, y + (isCompactPage ? 2.5 : 3.5));
 
-  let infoY = y + 7.8;
+  let infoY = y + (isCompactPage ? 2.5 : 3.5) + nameLines.length * (isCompactPage ? 3.8 : 4.3);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(isCompactPage ? 6.8 : 8.5);
   doc.setTextColor(71, 85, 105);
   if (tpl.showTagline && opts.storeSettings.tagline) {
-    doc.text(opts.storeSettings.tagline, textStartX, infoY);
-    infoY += 3.8;
+    const tagLines = doc.splitTextToSize(opts.storeSettings.tagline, leftMaxWidth);
+    doc.text(tagLines, textStartX, infoY);
+    infoY += tagLines.length * (isCompactPage ? 3.1 : 3.8);
   }
 
   const fiscalParts = [
     tpl.showStoreRtn && opts.storeSettings.storeRtn ? `RTN: ${opts.storeSettings.storeRtn}` : '',
-    opts.storeSettings.phone ? `Tel/WhatsApp: ${opts.storeSettings.phone}` : '',
+    opts.storeSettings.phone ? `Tel: ${opts.storeSettings.phone}` : '',
   ].filter(Boolean);
   if (fiscalParts.length > 0) {
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(51, 65, 85);
-    doc.text(fiscalParts.join('   •   '), textStartX, infoY);
-    infoY += 3.8;
+    const fiscalLines = doc.splitTextToSize(fiscalParts.join(' • '), leftMaxWidth);
+    doc.text(fiscalLines, textStartX, infoY);
+    infoY += fiscalLines.length * (isCompactPage ? 3.1 : 3.8);
   }
 
   if (opts.storeSettings.address) {
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
-    doc.text(`Dirección: ${opts.storeSettings.address}`, textStartX, infoY);
-    infoY += 3.8;
+    const addrLines = doc.splitTextToSize(`Dirección: ${opts.storeSettings.address}`, leftMaxWidth);
+    doc.text(addrLines, textStartX, infoY);
+    infoY += addrLines.length * (isCompactPage ? 3.1 : 3.8);
   }
 
   if (tpl.headerCustomNote) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.8);
+    doc.setFontSize(isCompactPage ? 6.5 : 7.8);
     doc.setTextColor(accent[0], accent[1], accent[2]);
-    doc.text(tpl.headerCustomNote.slice(0, 95), textStartX, infoY);
-    infoY += 3.6;
+    const noteLines = doc.splitTextToSize(tpl.headerCustomNote.slice(0, 95), leftMaxWidth);
+    doc.text(noteLines, textStartX, infoY);
+    infoY += noteLines.length * (isCompactPage ? 3.0 : 3.6);
   }
 
   // Right Document Badge Box
-  const boxWidth = 74;
-  const boxX = pageWidth - 14 - boxWidth;
-  const boxHeight = tpl.caiNumber ? 22.5 : 19;
+  const boxHeight = tpl.caiNumber ? (isCompactPage ? 20.5 : 22.5) : isCompactPage ? 17 : 19;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
   doc.roundedRect(boxX, y - 2, boxWidth, boxHeight, 2, 2, 'FD');
 
   // Top Header Strip inside Document Box
   doc.setFillColor(accent[0], accent[1], accent[2]);
-  doc.roundedRect(boxX, y - 2, boxWidth, 5.8, 2, 2, 'F');
-  doc.rect(boxX, y + 1.8, boxWidth, 2, 'F');
+  doc.roundedRect(boxX, y - 2, boxWidth, 5.4, 2, 2, 'F');
+  doc.rect(boxX, y + 1.4, boxWidth, 2, 'F');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
+  doc.setFontSize(isCompactPage ? 6.2 : 7.5);
   doc.setTextColor(255, 255, 255);
-  doc.text(opts.documentTitle.toUpperCase().slice(0, 34), boxX + boxWidth / 2, y + 2, {
-    align: 'center',
-  });
+  doc.text(
+    opts.documentTitle.toUpperCase().slice(0, isCompactPage ? 24 : 34),
+    boxX + boxWidth / 2,
+    y + 1.8,
+    { align: 'center' }
+  );
 
   if (opts.documentNumber) {
     doc.setFont('courier', 'bold');
-    doc.setFontSize(11);
+    doc.setFontSize(isCompactPage ? 8.8 : 11);
     doc.setTextColor(15, 23, 42);
-    doc.text(opts.documentNumber, boxX + boxWidth / 2, y + 9, { align: 'center' });
+    doc.text(opts.documentNumber, boxX + boxWidth / 2, y + (isCompactPage ? 8.2 : 9), { align: 'center' });
   }
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
+  doc.setFontSize(isCompactPage ? 6.2 : 7.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(opts.dateLabel, boxX + boxWidth / 2, y + 13.5, { align: 'center' });
+  doc.text(opts.dateLabel, boxX + boxWidth / 2, y + (isCompactPage ? 12.2 : 13.5), { align: 'center' });
 
   if (tpl.caiNumber) {
     doc.setFont('courier', 'bold');
-    doc.setFontSize(6.5);
+    doc.setFontSize(isCompactPage ? 5.4 : 6.5);
     doc.setTextColor(51, 65, 85);
-    doc.text(`CAI: ${tpl.caiNumber.slice(0, 38)}`, boxX + boxWidth / 2, y + 18, { align: 'center' });
+    doc.text(`CAI: ${tpl.caiNumber.slice(0, isCompactPage ? 26 : 38)}`, boxX + boxWidth / 2, y + (isCompactPage ? 16.2 : 18), { align: 'center' });
   }
 
   // Status Stamp if provided
+  let rightBottomY = y + boxHeight + 1;
   if (opts.statusBadge) {
-    const badgeW = 36;
-    const badgeX = boxX - badgeW - 3;
+    const badgeW = isCompactPage ? boxWidth : 36;
+    const badgeX = isCompactPage ? boxX : boxX - badgeW - 3;
+    const badgeY = isCompactPage ? y + boxHeight - 0.5 : y - 1;
+    const badgeH = isCompactPage ? 5.2 : 6.5;
     doc.setFillColor(
       opts.statusBadge.bgRgb[0],
       opts.statusBadge.bgRgb[1],
@@ -1058,20 +1075,23 @@ function drawExecutivePdfHeader(doc: jsPDF, opts: ExecutiveHeaderOptions): numbe
       opts.statusBadge.textRgb[1],
       opts.statusBadge.textRgb[2]
     );
-    doc.roundedRect(badgeX, y - 1, badgeW, 6.5, 1.5, 1.5, 'FD');
+    doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 1.5, 1.5, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7);
+    doc.setFontSize(isCompactPage ? 6.2 : 7);
     doc.setTextColor(
       opts.statusBadge.textRgb[0],
       opts.statusBadge.textRgb[1],
       opts.statusBadge.textRgb[2]
     );
-    doc.text(opts.statusBadge.text.toUpperCase(), badgeX + badgeW / 2, y + 3.3, {
+    doc.text(opts.statusBadge.text.toUpperCase(), badgeX + badgeW / 2, badgeY + (isCompactPage ? 3.6 : 4.3), {
       align: 'center',
     });
+    if (isCompactPage) {
+      rightBottomY = badgeY + badgeH + 1.5;
+    }
   }
 
-  let bottomHeaderY = Math.max(infoY + 2, y + boxHeight + 1);
+  let bottomHeaderY = Math.max(infoY + 2, rightBottomY);
   if (tpl.caiRange || tpl.caiExpiryDate) {
     const caiDetails = [
       tpl.caiRange ? `Rango Autorizado: ${tpl.caiRange}` : '',
@@ -1080,15 +1100,16 @@ function drawExecutivePdfHeader(doc: jsPDF, opts: ExecutiveHeaderOptions): numbe
       .filter(Boolean)
       .join('   |   ');
     doc.setFont('courier', 'normal');
-    doc.setFontSize(7);
+    doc.setFontSize(isCompactPage ? 6.2 : 7);
     doc.setTextColor(71, 85, 105);
-    doc.text(caiDetails, 14, bottomHeaderY);
-    bottomHeaderY += 3.5;
+    const caiLines = doc.splitTextToSize(caiDetails, pageWidth - marginX * 2);
+    doc.text(caiLines, marginX, bottomHeaderY);
+    bottomHeaderY += caiLines.length * 3.2 + 0.5;
   }
 
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.4);
-  doc.line(14, bottomHeaderY, pageWidth - 14, bottomHeaderY);
+  doc.line(marginX, bottomHeaderY, pageWidth - marginX, bottomHeaderY);
 
   return bottomHeaderY + 4;
 }
@@ -1348,42 +1369,43 @@ export function buildSaleDocumentHtml(
     `;
   }
 
-  // Formal Letter / Half-Letter Executive Commercial Invoice HTML
+  // Formal Letter / Half-Letter Vertical Executive Commercial Invoice HTML
+  const isHalf = format === 'half-letter';
   return `
-    <div style="border:${tpl.templateStyle === 'corporate' ? `2px solid ${accentHex}` : '1px solid #cbd5e1'};border-radius:12px;padding:${format === 'half-letter' ? '16px' : '24px'};background:#ffffff;">
+    <div style="border:${tpl.templateStyle === 'corporate' ? `2px solid ${accentHex}` : '1px solid #cbd5e1'};border-radius:12px;padding:${isHalf ? '14px' : '24px'};background:#ffffff;">
       ${
         tpl.templateStyle !== 'minimal'
-          ? `<div style="height:5px;background:linear-gradient(90deg,#0f172a 0%,${accentHex} 100%);border-radius:6px;margin-bottom:14px;"></div>`
+          ? `<div style="height:5px;background:linear-gradient(90deg,#0f172a 0%,${accentHex} 100%);border-radius:6px;margin-bottom:${isHalf ? '10px' : '14px'};"></div>`
           : ''
       }
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:14px;gap:16px;">
-        <div style="display:flex;gap:14px;align-items:center;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:${isHalf ? '10px' : '12px'};margin-bottom:${isHalf ? '10px' : '14px'};gap:${isHalf ? '10px' : '16px'};">
+        <div style="display:flex;gap:${isHalf ? '10px' : '14px'};align-items:center;min-width:0;flex:1;">
           ${
             tpl.showLogo
               ? storeSettings.logoUrl
-                ? `<img src="${storeSettings.logoUrl}" alt="${storeName}" style="width:62px;height:62px;object-fit:contain;border-radius:10px;border:1px solid #e2e8f0;padding:3px;background:#fff;" />`
-                : `<div style="width:56px;height:56px;border-radius:10px;background:${accentHex};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:18px;">${storeName.slice(0, 2).toUpperCase()}</div>`
+                ? `<img src="${storeSettings.logoUrl}" alt="${storeName}" style="width:${isHalf ? '46px' : '62px'};height:${isHalf ? '46px' : '62px'};object-fit:contain;border-radius:10px;border:1px solid #e2e8f0;padding:3px;background:#fff;flex-shrink:0;" />`
+                : `<div style="width:${isHalf ? '44px' : '56px'};height:${isHalf ? '44px' : '56px'};border-radius:10px;background:${accentHex};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:${isHalf ? '15px' : '18px'};flex-shrink:0;">${storeName.slice(0, 2).toUpperCase()}</div>`
               : ''
           }
-          <div>
-            <h1 style="margin:0;font-size:21px;font-weight:900;text-transform:uppercase;color:#0f172a;letter-spacing:-0.02em;">${storeName}</h1>
-            ${tpl.showTagline && storeSettings.tagline ? `<div style="font-size:11.5px;color:#475569;font-weight:600;">${storeSettings.tagline}</div>` : ''}
-            ${tpl.showStoreRtn && storeSettings.storeRtn ? `<div style="font-size:11px;color:#0f172a;margin-top:2px;">RTN: <strong>${storeSettings.storeRtn}</strong></div>` : ''}
-            <div style="font-size:11px;color:#475569;">
+          <div style="min-width:0;">
+            <h1 style="margin:0;font-size:${isHalf ? '16px' : '21px'};font-weight:900;text-transform:uppercase;color:#0f172a;letter-spacing:-0.02em;line-height:1.15;">${storeName}</h1>
+            ${tpl.showTagline && storeSettings.tagline ? `<div style="font-size:${isHalf ? '10px' : '11.5px'};color:#475569;font-weight:600;">${storeSettings.tagline}</div>` : ''}
+            ${tpl.showStoreRtn && storeSettings.storeRtn ? `<div style="font-size:${isHalf ? '10px' : '11px'};color:#0f172a;margin-top:2px;">RTN: <strong>${storeSettings.storeRtn}</strong></div>` : ''}
+            <div style="font-size:${isHalf ? '9.8px' : '11px'};color:#475569;">
               ${[storeSettings.address, storeSettings.phone ? `Tel: ${storeSettings.phone}` : ''].filter(Boolean).join('  •  ')}
             </div>
-            ${tpl.headerCustomNote ? `<div style="font-size:10.5px;font-weight:800;color:${accentHex};margin-top:2px;">${tpl.headerCustomNote}</div>` : ''}
+            ${tpl.headerCustomNote ? `<div style="font-size:${isHalf ? '9.5px' : '10.5px'};font-weight:800;color:${accentHex};margin-top:2px;">${tpl.headerCustomNote}</div>` : ''}
           </div>
         </div>
-        <div style="text-align:right;min-width:210px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;">
-          <div style="font-size:10.5px;font-weight:900;text-transform:uppercase;color:${sale.paymentMethod === 'credit' ? '#b45309' : accentHex};">
+        <div style="text-align:right;min-width:${isHalf ? '160px' : '210px'};background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:${isHalf ? '8px 10px' : '10px 14px'};flex-shrink:0;">
+          <div style="font-size:${isHalf ? '9.5px' : '10.5px'};font-weight:900;text-transform:uppercase;color:${sale.paymentMethod === 'credit' ? '#b45309' : accentHex};">
             ${sale.paymentMethod === 'credit' ? tpl.creditDocumentTitle : tpl.salesDocumentTitle}
           </div>
-          <div style="font-size:17px;font-weight:900;font-family:monospace;margin-top:3px;color:#0f172a;">N° ${sale.saleNumber}</div>
-          <div style="font-size:11px;color:#475569;margin-top:2px;">Fecha: <strong>${sale.date}</strong></div>
-          ${tpl.caiNumber ? `<div style="font-size:10px;font-family:monospace;color:#334155;margin-top:2px;">CAI: <strong>${tpl.caiNumber}</strong></div>` : ''}
+          <div style="font-size:${isHalf ? '14px' : '17px'};font-weight:900;font-family:monospace;margin-top:3px;color:#0f172a;">N° ${sale.saleNumber}</div>
+          <div style="font-size:${isHalf ? '10px' : '11px'};color:#475569;margin-top:2px;">Fecha: <strong>${sale.date}</strong></div>
+          ${tpl.caiNumber ? `<div style="font-size:${isHalf ? '9px' : '10px'};font-family:monospace;color:#334155;margin-top:2px;">CAI: <strong>${tpl.caiNumber}</strong></div>` : ''}
           <div style="margin-top:4px;">
-            <span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:9.5px;font-weight:800;background:${
+            <span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:9px;font-weight:800;background:${
               sale.status === 'cancelled'
                 ? '#fee2e2;color:#b91c1c'
                 : sale.paymentMethod === 'credit' && balanceDue > 0
@@ -1404,29 +1426,29 @@ export function buildSaleDocumentHtml(
 
       ${
         tpl.caiRange || tpl.caiExpiryDate
-          ? `<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 12px;margin-bottom:12px;font-size:10.5px;font-family:monospace;color:#78350f;">
+          ? `<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 10px;margin-bottom:10px;font-size:${isHalf ? '9.5px' : '10.5px'};font-family:monospace;color:#78350f;">
               ${tpl.caiRange ? `<span><strong>Rango Autorizado:</strong> ${tpl.caiRange}</span>` : ''}
               ${tpl.caiExpiryDate ? `<span><strong>Fecha Límite de Emisión:</strong> ${tpl.caiExpiryDate}</span>` : ''}
             </div>`
           : ''
       }
 
-      <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 16px;margin-bottom:14px;font-size:11.5px;">
+      <div style="display:grid;grid-template-columns:1.15fr 1fr;gap:${isHalf ? '8px' : '12px'};background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:${isHalf ? '9px 11px' : '12px 16px'};margin-bottom:${isHalf ? '10px' : '14px'};font-size:${isHalf ? '10.2px' : '11.5px'};">
         <div style="space-y:3px;">
-          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;margin-bottom:3px;">DATOS DEL CLIENTE</div>
-          <div><span style="color:#64748b;">Nombre / Razón Social:</span> <strong>${sale.customerName || 'Consumidor Final'}</strong></div>
-          ${tpl.showCustomerRtn ? `<div><span style="color:#64748b;">RTN / Identidad:</span> <strong>${sale.customerRtn || 'Consumidor Final'}</strong></div>` : ''}
-          ${tpl.showCustomerPhone ? `<div><span style="color:#64748b;">Teléfono / WhatsApp:</span> <strong>${sale.customerPhone || 'No registrado'}</strong></div>` : ''}
+          <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;margin-bottom:3px;">DATOS DEL CLIENTE</div>
+          <div><span style="color:#64748b;">Cliente:</span> <strong>${sale.customerName || 'Consumidor Final'}</strong></div>
+          ${tpl.showCustomerRtn ? `<div><span style="color:#64748b;">RTN / ID:</span> <strong>${sale.customerRtn || 'Consumidor Final'}</strong></div>` : ''}
+          ${tpl.showCustomerPhone ? `<div><span style="color:#64748b;">Teléfono:</span> <strong>${sale.customerPhone || 'No registrado'}</strong></div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#64748b;margin-bottom:3px;">CONDICIONES DE LA TRANSACCIÓN</div>
-          <div><span style="color:#64748b;">Modalidad de Pago:</span> <strong>${getPaymentMethodLabel(sale.paymentMethod)}</strong></div>
+          <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#64748b;margin-bottom:3px;">CONDICIONES</div>
+          <div><span style="color:#64748b;">Pago:</span> <strong>${getPaymentMethodLabel(sale.paymentMethod)}</strong></div>
           ${tpl.showSellerName ? `<div><span style="color:#64748b;">${tpl.issuerLabel || 'Atendido por'}:</span> <strong>${resolvedSeller}</strong></div>` : ''}
-          <div><span style="color:#64748b;">Fecha Vencimiento:</span> <strong>${sale.creditDueDate || 'Inmediato (Contado)'}</strong></div>
+          <div><span style="color:#64748b;">Vencimiento:</span> <strong>${sale.creditDueDate || 'Inmediato (Contado)'}</strong></div>
         </div>
       </div>
 
-      <table style="border:1px solid #cbd5e1;font-size:11px;margin-bottom:14px;">
+      <table style="border:1px solid #cbd5e1;font-size:${isHalf ? '10px' : '11px'};margin-bottom:${isHalf ? '10px' : '14px'};">
         <thead>
           <tr style="${
             tpl.templateStyle === 'minimal'
@@ -1434,12 +1456,12 @@ export function buildSaleDocumentHtml(
               : `background:${accentHex};color:#ffffff;`
           }">
             <th style="width:6%;" class="text-center">#</th>
-            ${tpl.showItemCode ? `<th style="width:15%;">CÓDIGO / SKU</th>` : ''}
+            ${tpl.showItemCode && !isHalf ? `<th style="width:15%;">CÓDIGO / SKU</th>` : ''}
             <th>DESCRIPCIÓN DEL ARTÍCULO</th>
-            <th class="text-center" style="width:8%;">CANT.</th>
-            <th class="text-right" style="width:11%;">PRECIO BASE</th>
-            ${tpl.showItemDiscount ? `<th class="text-right" style="width:9%;">DESC.</th>` : ''}
-            <th class="text-right" style="width:12%;">SUBTOTAL</th>
+            <th class="text-center" style="width:${isHalf ? '10%' : '8%'};">CANT.</th>
+            <th class="text-right" style="width:${isHalf ? '17%' : '11%'};">PRECIO</th>
+            ${tpl.showItemDiscount && !isHalf ? `<th class="text-right" style="width:9%;">DESC.</th>` : ''}
+            <th class="text-right" style="width:${isHalf ? '19%' : '12%'};">SUBTOTAL</th>
           </tr>
         </thead>
         <tbody>
@@ -1456,9 +1478,10 @@ export function buildSaleDocumentHtml(
               return `
                 <tr style="border-bottom:1px solid #e2e8f0;background:${i % 2 === 0 ? '#ffffff' : '#f8fafc'};">
                   <td class="text-center" style="color:#64748b;">${i + 1}</td>
-                  ${tpl.showItemCode ? `<td style="font-family:monospace;font-weight:700;">${it.code}</td>` : ''}
+                  ${tpl.showItemCode && !isHalf ? `<td style="font-family:monospace;font-weight:700;">${it.code}</td>` : ''}
                   <td>
-                    <strong>${it.name}</strong>${it.size ? ` <span style="color:#475569;">(Talla: ${it.size})</span>` : ''}
+                    <strong>${it.name}</strong>${it.size ? ` <span style="color:#475569;">(Talla: ${it.size})</span>` : ''}${isHalf && tpl.showItemCode && it.code ? ` <span style="font-family:monospace;font-size:9px;color:#64748b;">[${it.code}]</span>` : ''}
+                    ${isHalf && tpl.showItemDiscount && disc > 0 ? `<div style="font-size:9px;color:#e11d48;font-weight:700;">Desc. unit.: -${formatCurrencyL(disc)}</div>` : ''}
                     ${
                       wCodeStr || it.hasWarranty
                         ? `<div style="font-size:9.5px;font-weight:800;color:#047857;margin-top:2px;">
@@ -1468,9 +1491,9 @@ export function buildSaleDocumentHtml(
                     }
                   </td>
                   <td class="text-center font-bold">${it.quantity}</td>
-                  <td class="text-right">${formatCurrencyL(orig)}</td>
+                  <td class="text-right">${formatCurrencyL(isHalf ? it.price : orig)}</td>
                   ${
-                    tpl.showItemDiscount
+                    tpl.showItemDiscount && !isHalf
                       ? `<td class="text-right" style="color:${disc > 0 ? '#e11d48' : '#64748b'};">${disc > 0 ? `-${formatCurrencyL(disc)}` : 'L. 0.00'}</td>`
                       : ''
                   }
@@ -1482,29 +1505,29 @@ export function buildSaleDocumentHtml(
         </tbody>
       </table>
 
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:20px;">
-        <div style="flex:1;font-size:11px;color:#334155;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:${isHalf ? '12px' : '20px'};${isHalf ? 'flex-wrap:wrap;' : ''}">
+        <div style="flex:1;min-width:${isHalf ? '180px' : '240px'};font-size:${isHalf ? '10px' : '11px'};color:#334155;">
           ${
             tpl.showAmountInWords
-              ? `<div style="padding:8px 12px;background:#f1f5f9;border-left:3px solid ${accentHex};border-radius:4px;font-weight:800;color:#0f172a;margin-bottom:8px;">
+              ? `<div style="padding:7px 10px;background:#f1f5f9;border-left:3px solid ${accentHex};border-radius:4px;font-weight:800;color:#0f172a;margin-bottom:8px;">
                   ${amountWords}
                 </div>`
               : ''
           }
           <div><strong>Total Unidades Facturadas:</strong> ${sale.totalItems} ${sale.totalItems === 1 ? 'unidad' : 'unidades'} (${(sale.items || []).length} líneas)</div>
-          ${sale.notes ? `<div style="margin-top:6px;padding:8px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;"><strong>Observaciones:</strong> ${sale.notes}</div>` : ''}
+          ${sale.notes ? `<div style="margin-top:6px;padding:7px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;"><strong>Observaciones:</strong> ${sale.notes}</div>` : ''}
           ${
             sale.warrantyInfo?.enabled
-              ? `<div style="margin-top:6px;padding:9px 12px;background:#ecfdf5;border:1.5px solid #059669;border-radius:8px;font-size:10.5px;color:#064e3b;">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;">
-                    <strong style="color:#065f46;text-transform:uppercase;font-size:11px;">🛡️ CERTIFICADO DE GARANTÍA DE PRODUCTO</strong>
-                    <span style="background:#059669;color:#ffffff;padding:1.5px 8px;border-radius:999px;font-weight:900;font-size:10px;">PLAZO: ${(sale.warrantyInfo.durationLabel || '30 Días').toUpperCase()}</span>
+              ? `<div style="margin-top:6px;padding:8px 10px;background:#ecfdf5;border:1.5px solid #059669;border-radius:8px;font-size:${isHalf ? '9.8px' : '10.5px'};color:#064e3b;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap;">
+                    <strong style="color:#065f46;text-transform:uppercase;font-size:${isHalf ? '10px' : '11px'};">🛡️ CERTIFICADO DE GARANTÍA DE PRODUCTO</strong>
+                    <span style="background:#059669;color:#ffffff;padding:1.5px 8px;border-radius:999px;font-weight:900;font-size:9.5px;">PLAZO: ${(sale.warrantyInfo.durationLabel || '30 Días').toUpperCase()}</span>
                   </div>
                   ${sale.warrantyInfo.serialOrModelNotes ? `<div style="margin-bottom:2px;"><strong>Serie / Modelo / Referencia:</strong> ${sale.warrantyInfo.serialOrModelNotes}</div>` : ''}
                   <div>${sale.warrantyInfo.coverageTerms || tpl.warrantyPolicyText || 'Garantía válida por defectos de fábrica presentando esta factura original.'}</div>
                 </div>`
               : tpl.warrantyPolicyText
-              ? `<div style="margin-top:6px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;font-size:10.5px;">
+              ? `<div style="margin-top:6px;padding:7px 9px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;font-size:${isHalf ? '9.8px' : '10.5px'};">
                   <strong style="display:block;color:#0f172a;text-transform:uppercase;">${tpl.warrantyTitle}:</strong>
                   ${tpl.warrantyPolicyText}
                 </div>`
@@ -1512,7 +1535,7 @@ export function buildSaleDocumentHtml(
           }
           ${
             tpl.showBankAccounts && activeBanks.length > 0
-              ? `<div style="margin-top:6px;padding:8px 10px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;font-size:10.5px;color:#065f46;">
+              ? `<div style="margin-top:6px;padding:7px 9px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;font-size:${isHalf ? '9.8px' : '10.5px'};color:#065f46;">
                   <strong style="display:block;text-transform:uppercase;">Cuentas Bancarias Oficiales (${storeName}):</strong>
                   ${activeBanks
                     .map(
@@ -1523,11 +1546,11 @@ export function buildSaleDocumentHtml(
                 </div>`
               : ''
           }
-          <div style="margin-top:8px;font-size:10.5px;color:#334155;">
+          <div style="margin-top:8px;font-size:${isHalf ? '9.8px' : '10.5px'};color:#334155;">
             ${tpl.footerThankYouTitle ? `<strong style="color:#0f172a;">${tpl.footerThankYouTitle}</strong> — ` : ''}${footerText}
           </div>
         </div>
-        <div style="width:280px;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;background:#f8fafc;font-size:11.5px;">
+        <div style="width:${isHalf ? '210px' : '280px'};border:1px solid #cbd5e1;border-radius:10px;padding:${isHalf ? '9px 11px' : '12px 14px'};background:#f8fafc;font-size:${isHalf ? '10.5px' : '11.5px'};flex-shrink:0;">
           ${tpl.showItemDiscount && itemsSaved > 0 ? `<div style="display:flex;justify-content:space-between;color:#e11d48;margin-bottom:4px;"><span>Ahorro en Artículos:</span><span>-${formatCurrencyL(itemsSaved)}</span></div>` : ''}
           <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Subtotal Gravado / Exento:</span><strong>${formatCurrencyL(sale.subtotal)}</strong></div>
           <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Descuento General:</span><span style="color:${sale.discount > 0 ? '#e11d48' : '#475569'};">-${formatCurrencyL(sale.discount || 0)}</span></div>
@@ -1881,14 +1904,17 @@ export async function downloadSalePdf(
     return;
   }
 
-  // Executive Letter / Half-Letter Commercial Invoice PDF
+  // Executive Letter / Vertical Half-Letter Commercial Invoice PDF (Always Portrait)
+  const isHalfLetter = format === 'half-letter';
   const doc = new jsPDF({
-    orientation: format === 'half-letter' ? 'landscape' : 'portrait',
+    orientation: 'portrait',
     unit: 'mm',
-    format: format === 'half-letter' ? [140, 216] : 'letter',
+    format: isHalfLetter ? [140, 216] : 'letter',
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = isHalfLetter ? 8 : 14;
+  const contentWidth = pageWidth - marginX * 2;
   const isCredit = sale.paymentMethod === 'credit';
 
   let y = drawExecutivePdfHeader(doc, {
@@ -1906,37 +1932,47 @@ export async function downloadSalePdf(
   });
 
   // Customer & Transaction Metadata Box (2 columns)
+  const metaBoxH = isHalfLetter ? 20 : 22;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(14, y, pageWidth - 28, 22, 2, 2, 'FD');
+  doc.roundedRect(marginX, y, contentWidth, metaBoxH, 2, 2, 'FD');
 
   // Vertical divider inside customer box
-  const midX = pageWidth / 2 + 4;
+  const midX = isHalfLetter ? pageWidth / 2 : pageWidth / 2 + 4;
   doc.setDrawColor(226, 232, 240);
-  doc.line(midX, y + 2, midX, y + 20);
+  doc.line(midX, y + 2, midX, y + metaBoxH - 2);
+
+  const leftTextX = marginX + (isHalfLetter ? 3 : 4);
+  const rightTextX = midX + (isHalfLetter ? 3 : 4);
+  const colMaxW = midX - leftTextX - 2;
+  const rightColMaxW = pageWidth - marginX - rightTextX - 2;
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
+  doc.setFontSize(isHalfLetter ? 6.2 : 7.2);
   doc.setTextColor(100, 116, 139);
-  doc.text('INFORMACIÓN DEL CLIENTE', 18, y + 4.5);
-  doc.text('DETALLES DE LA OPERACIÓN', midX + 4, y + 4.5);
+  doc.text('INFORMACIÓN DEL CLIENTE', leftTextX, y + 4.2);
+  doc.text('DETALLES DE LA OPERACIÓN', rightTextX, y + 4.2);
 
-  doc.setFontSize(8.8);
+  doc.setFontSize(isHalfLetter ? 7.2 : 8.8);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Cliente: ${sale.customerName || 'Consumidor Final'}`, 18, y + 9.5);
+  const customerLabel = doc.splitTextToSize(`Cliente: ${sale.customerName || 'Consumidor Final'}`, colMaxW)[0];
+  doc.text(customerLabel, leftTextX, y + (isHalfLetter ? 8.8 : 9.5));
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(isHalfLetter ? 6.8 : 8.2);
   doc.setTextColor(51, 65, 85);
   if (tpl.showCustomerRtn) {
-    doc.text(`RTN / Identidad: ${sale.customerRtn || 'Consumidor Final'}`, 18, y + 14.2);
+    const rtnTxt = doc.splitTextToSize(`RTN / ID: ${sale.customerRtn || 'Consumidor Final'}`, colMaxW)[0];
+    doc.text(rtnTxt, leftTextX, y + (isHalfLetter ? 13 : 14.2));
   }
   if (tpl.showCustomerPhone) {
-    doc.text(`Teléfono / WhatsApp: ${sale.customerPhone || 'No registrado'}`, 18, y + 18.8);
+    const phoneTxt = doc.splitTextToSize(`Tel: ${sale.customerPhone || 'No registrado'}`, colMaxW)[0];
+    doc.text(phoneTxt, leftTextX, y + (isHalfLetter ? 17.2 : 18.8));
   }
 
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
-  doc.text(`Método de Pago: ${getPaymentMethodLabel(sale.paymentMethod)}`, midX + 4, y + 9.5);
+  const payTxt = doc.splitTextToSize(`Pago: ${getPaymentMethodLabel(sale.paymentMethod)}`, rightColMaxW)[0];
+  doc.text(payTxt, rightTextX, y + (isHalfLetter ? 8.8 : 9.5));
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(51, 65, 85);
   if (tpl.showSellerName) {
@@ -1945,185 +1981,247 @@ export async function downloadSalePdf(
       tpl.defaultIssuerName,
       'Administrador'
     );
-    doc.text(
+    const sellerTxt = doc.splitTextToSize(
       `${tpl.issuerLabel || 'Atendido por'}: ${resolvedPdfSeller}`,
-      midX + 4,
-      y + 14.2
-    );
+      rightColMaxW
+    )[0];
+    doc.text(sellerTxt, rightTextX, y + (isHalfLetter ? 13 : 14.2));
   }
-  doc.text(
-    `Condición / Vencimiento: ${
-      isCredit ? `Crédito (Vence: ${sale.creditDueDate || 'Por definir'})` : 'Contado Inmediato'
-    }`,
-    midX + 4,
-    y + 18.8
-  );
+  const condTxt = doc.splitTextToSize(
+    `Condición: ${isCredit ? `Crédito (Vence: ${sale.creditDueDate || 'Por definir'})` : 'Contado Inmediato'}`,
+    rightColMaxW
+  )[0];
+  doc.text(condTxt, rightTextX, y + (isHalfLetter ? 17.2 : 18.8));
 
-  y += 26;
+  y += metaBoxH + 4;
 
-  // Complete Itemized Table
-  autoTable(doc, {
-    startY: y,
-    head: [
-      [
-        '#',
-        'Código / SKU',
-        'Descripción del Producto / Talla',
-        'Cant.',
-        'Precio Base',
-        'Desc. Unit.',
-        'Precio Neto',
-        'Subtotal Línea',
+  // Complete Itemized Table (compact 5-column layout for vertical half-letter, full 8-column for letter)
+  if (isHalfLetter) {
+    autoTable(doc, {
+      startY: y,
+      head: [['#', 'Descripción del Producto', 'Cant.', 'Precio', 'Subtotal']],
+      body: (sale.items || []).map((it, idx) => {
+        const unitDisc = Number(it.unitDiscount) || 0;
+        const wCodeStr =
+          it.warrantyCodes && it.warrantyCodes.filter(Boolean).length > 0
+            ? it.warrantyCodes.filter(Boolean).join(', ')
+            : it.warrantyCode || '';
+        const wSuffix =
+          wCodeStr || it.hasWarranty
+            ? `\n[Garantía${it.warrantyDuration ? ` ${it.warrantyDuration}` : ''}${
+                wCodeStr ? ` • Cód: ${wCodeStr}` : ''
+              }]`
+            : '';
+        const codeTag = tpl.showItemCode && it.code ? ` [${it.code}]` : '';
+        const discTag = tpl.showItemDiscount && unitDisc > 0 ? `\n(Desc: -${formatCurrencyL(unitDisc)})` : '';
+        return [
+          String(idx + 1),
+          `${it.name}${it.size ? ` (${it.size})` : ''}${codeTag}${discTag}${wSuffix}`,
+          String(it.quantity),
+          formatCurrencyL(it.price),
+          formatCurrencyL(it.subtotal),
+        ];
+      }),
+      theme: tpl.templateStyle === 'minimal' ? 'plain' : 'grid',
+      headStyles: {
+        fillColor: tpl.templateStyle === 'minimal' ? [241, 245, 249] : accentRgb,
+        textColor: tpl.templateStyle === 'minimal' ? [15, 23, 42] : 255,
+        fontSize: 7,
+        fontStyle: 'bold',
+        halign: 'left',
+        cellPadding: 1.8,
+      },
+      bodyStyles: { fontSize: 7, textColor: [30, 41, 59], cellPadding: 1.8 },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 7 },
+        2: { halign: 'center', cellWidth: 11, fontStyle: 'bold' },
+        3: { halign: 'right', cellWidth: 22 },
+        4: { halign: 'right', cellWidth: 24, fontStyle: 'bold' },
+      },
+      margin: { left: marginX, right: marginX },
+    });
+  } else {
+    autoTable(doc, {
+      startY: y,
+      head: [
+        [
+          '#',
+          'Código / SKU',
+          'Descripción del Producto / Talla',
+          'Cant.',
+          'Precio Base',
+          'Desc. Unit.',
+          'Precio Neto',
+          'Subtotal Línea',
+        ],
       ],
-    ],
-    body: (sale.items || []).map((it, idx) => {
-      const unitDisc = Number(it.unitDiscount) || 0;
-      const rawOrig =
-        it.originalPrice !== undefined ? Number(it.originalPrice) : Number(it.price) + unitDisc;
-      const origPrice = rawOrig >= Number(it.price) ? rawOrig : Number(it.price) + unitDisc;
-      const wCodeStr =
-        it.warrantyCodes && it.warrantyCodes.filter(Boolean).length > 0
-          ? it.warrantyCodes.filter(Boolean).join(', ')
-          : it.warrantyCode || '';
-      const wSuffix =
-        wCodeStr || it.hasWarranty
-          ? `\n[Garantía${it.warrantyDuration ? ` ${it.warrantyDuration}` : ''}${
-              wCodeStr ? ` • Cód: ${wCodeStr}` : ''
-            }${it.warrantyNotes ? ` • ${it.warrantyNotes}` : ''}]`
-          : '';
-      return [
-        String(idx + 1),
-        tpl.showItemCode ? it.code || '-' : '-',
-        `${it.name}${it.size ? ` (Talla: ${it.size})` : ''}${wSuffix}`,
-        String(it.quantity),
-        formatCurrencyL(origPrice),
-        tpl.showItemDiscount && unitDisc > 0 ? `-${formatCurrencyL(unitDisc)}` : 'L. 0.00',
-        formatCurrencyL(it.price),
-        formatCurrencyL(it.subtotal),
-      ];
-    }),
-    theme: tpl.templateStyle === 'minimal' ? 'plain' : 'grid',
-    headStyles: {
-      fillColor: tpl.templateStyle === 'minimal' ? [241, 245, 249] : accentRgb,
-      textColor: tpl.templateStyle === 'minimal' ? [15, 23, 42] : 255,
-      fontSize: 8,
-      fontStyle: 'bold',
-      halign: 'left',
-    },
-    bodyStyles: { fontSize: 8, textColor: [30, 41, 59] },
-    alternateRowStyles: { fillColor: [248, 250, 252] },
-    columnStyles: {
-      0: { halign: 'center', cellWidth: 9 },
-      1: { cellWidth: 24, fontStyle: 'bold' },
-      3: { halign: 'center', cellWidth: 13, fontStyle: 'bold' },
-      4: { halign: 'right', cellWidth: 23 },
-      5: { halign: 'right', cellWidth: 21 },
-      6: { halign: 'right', cellWidth: 23 },
-      7: { halign: 'right', cellWidth: 26, fontStyle: 'bold' },
-    },
-    margin: { left: 14, right: 14 },
-  });
+      body: (sale.items || []).map((it, idx) => {
+        const unitDisc = Number(it.unitDiscount) || 0;
+        const rawOrig =
+          it.originalPrice !== undefined ? Number(it.originalPrice) : Number(it.price) + unitDisc;
+        const origPrice = rawOrig >= Number(it.price) ? rawOrig : Number(it.price) + unitDisc;
+        const wCodeStr =
+          it.warrantyCodes && it.warrantyCodes.filter(Boolean).length > 0
+            ? it.warrantyCodes.filter(Boolean).join(', ')
+            : it.warrantyCode || '';
+        const wSuffix =
+          wCodeStr || it.hasWarranty
+            ? `\n[Garantía${it.warrantyDuration ? ` ${it.warrantyDuration}` : ''}${
+                wCodeStr ? ` • Cód: ${wCodeStr}` : ''
+              }${it.warrantyNotes ? ` • ${it.warrantyNotes}` : ''}]`
+            : '';
+        return [
+          String(idx + 1),
+          tpl.showItemCode ? it.code || '-' : '-',
+          `${it.name}${it.size ? ` (Talla: ${it.size})` : ''}${wSuffix}`,
+          String(it.quantity),
+          formatCurrencyL(origPrice),
+          tpl.showItemDiscount && unitDisc > 0 ? `-${formatCurrencyL(unitDisc)}` : 'L. 0.00',
+          formatCurrencyL(it.price),
+          formatCurrencyL(it.subtotal),
+        ];
+      }),
+      theme: tpl.templateStyle === 'minimal' ? 'plain' : 'grid',
+      headStyles: {
+        fillColor: tpl.templateStyle === 'minimal' ? [241, 245, 249] : accentRgb,
+        textColor: tpl.templateStyle === 'minimal' ? [15, 23, 42] : 255,
+        fontSize: 8,
+        fontStyle: 'bold',
+        halign: 'left',
+      },
+      bodyStyles: { fontSize: 8, textColor: [30, 41, 59] },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 9 },
+        1: { cellWidth: 24, fontStyle: 'bold' },
+        3: { halign: 'center', cellWidth: 13, fontStyle: 'bold' },
+        4: { halign: 'right', cellWidth: 23 },
+        5: { halign: 'right', cellWidth: 21 },
+        6: { halign: 'right', cellWidth: 23 },
+        7: { halign: 'right', cellWidth: 26, fontStyle: 'bold' },
+      },
+      margin: { left: marginX, right: marginX },
+    });
+  }
 
   let summaryY = (doc as any).lastAutoTable.finalY + 5;
   const pageHeight = doc.internal.pageSize.getHeight();
   if (summaryY + 55 > pageHeight - 16) {
     doc.addPage();
-    summaryY = 18;
+    summaryY = 16;
   }
 
+  // Right Column: Financial Breakdown Box dimensions
+  const finBoxW = isHalfLetter ? 56 : 74;
+  const finBoxX = pageWidth - marginX - finBoxW;
+
   // Left Column: Amount in Words + QR + Payment Details + Notes
-  const leftColWidth = pageWidth - 28 - 78;
+  const leftColWidth = contentWidth - finBoxW - 4;
+  let leftEndY = summaryY;
   if (tpl.showAmountInWords) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isHalfLetter ? 6.5 : 7.8);
+    const wordsLines = doc.splitTextToSize(amountWords, leftColWidth - 5);
+    const wordsBoxH = Math.max(9, wordsLines.length * (isHalfLetter ? 3.2 : 3.8) + 4);
     doc.setFillColor(241, 245, 249);
     doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(14, summaryY, leftColWidth, 10, 1.5, 1.5, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.8);
+    doc.roundedRect(marginX, summaryY, leftColWidth, wordsBoxH, 1.5, 1.5, 'FD');
     doc.setTextColor(15, 23, 42);
-    doc.text(amountWords, 17, summaryY + 6.3);
+    doc.text(wordsLines, marginX + 2.5, summaryY + (isHalfLetter ? 4.5 : 5.8));
+    leftEndY = summaryY + wordsBoxH + 3;
+  } else {
+    leftEndY = summaryY;
   }
 
   // QR + Verification Block
-  const qrY = summaryY + 13;
-  const textInfoX = tpl.showQrCode ? 41 : 15;
+  const qrY = leftEndY;
+  const qrSize = isHalfLetter ? 15 : 22;
+  const textInfoX = tpl.showQrCode ? marginX + qrSize + 3 : marginX + 1;
+  const textInfoMaxW = Math.max(24, finBoxX - textInfoX - 3);
   if (tpl.showQrCode) {
-    drawDeterministicQrCode(doc, 15, qrY, 22, `${storeName}|${sale.saleNumber}|${sale.total}`);
+    drawDeterministicQrCode(doc, marginX + 1, qrY, qrSize, `${storeName}|${sale.saleNumber}|${sale.total}`);
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
+  doc.setFontSize(isHalfLetter ? 6.6 : 8);
   doc.setTextColor(15, 23, 42);
-  doc.text('RESUMEN DE PAGO Y VERIFICACIÓN', textInfoX, qrY + 4);
+  doc.text('RESUMEN DE PAGO', textInfoX, qrY + 3.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
+  doc.setFontSize(isHalfLetter ? 6.4 : 7.8);
   doc.setTextColor(51, 65, 85);
-  doc.text(
-    `Artículos facturados: ${sale.totalItems} uds (${(sale.items || []).length} productos)`,
-    textInfoX,
-    qrY + 8.5
+  const itemsSummaryLines = doc.splitTextToSize(
+    `Artículos: ${sale.totalItems} uds (${(sale.items || []).length} productos)`,
+    textInfoMaxW
   );
+  doc.text(itemsSummaryLines, textInfoX, qrY + 7.5);
+  let infoLineY = qrY + 7.5 + itemsSummaryLines.length * (isHalfLetter ? 3.1 : 4.0);
 
   if (sale.paymentMethod === 'cash') {
-    doc.text(
-      `Efectivo Recibido: ${formatCurrencyL(sale.amountPaid)}   |   Cambio Entregado: ${formatCurrencyL(sale.change)}`,
-      textInfoX,
-      qrY + 13
+    const cashLines = doc.splitTextToSize(
+      `Recibido: ${formatCurrencyL(sale.amountPaid)} | Cambio: ${formatCurrencyL(sale.change)}`,
+      textInfoMaxW
     );
+    doc.text(cashLines, textInfoX, infoLineY);
+    infoLineY += cashLines.length * (isHalfLetter ? 3.1 : 4.0);
   } else if (isCredit) {
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(180, 83, 9);
-    doc.text(
-      `Abonado: ${formatCurrencyL(sale.amountPaid || 0)}   |   SALDO PENDIENTE: ${formatCurrencyL(balanceDue)}`,
-      textInfoX,
-      qrY + 13
+    const creditLines = doc.splitTextToSize(
+      `Abonado: ${formatCurrencyL(sale.amountPaid || 0)} | SALDO: ${formatCurrencyL(balanceDue)}`,
+      textInfoMaxW
     );
+    doc.text(creditLines, textInfoX, infoLineY);
+    infoLineY += creditLines.length * (isHalfLetter ? 3.1 : 4.0);
   } else {
-    doc.text(`Pago confirmado vía ${getPaymentMethodLabel(sale.paymentMethod)}`, textInfoX, qrY + 13);
+    const paidLines = doc.splitTextToSize(`Pago confirmado vía ${getPaymentMethodLabel(sale.paymentMethod)}`, textInfoMaxW);
+    doc.text(paidLines, textInfoX, infoLineY);
+    infoLineY += paidLines.length * (isHalfLetter ? 3.1 : 4.0);
   }
 
   if (sale.notes) {
     doc.setFont('helvetica', 'italic');
     doc.setTextColor(71, 85, 105);
-    doc.text(`Observaciones: ${sale.notes.slice(0, 75)}`, textInfoX, qrY + 17.5);
+    const noteLines = doc.splitTextToSize(`Obs.: ${sale.notes.slice(0, 75)}`, textInfoMaxW);
+    doc.text(noteLines, textInfoX, infoLineY);
   } else if (tpl.warrantyPolicyText) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7);
+    doc.setFontSize(isHalfLetter ? 6 : 7);
     doc.setTextColor(71, 85, 105);
-    doc.text(
+    const wLines = doc.splitTextToSize(
       `${tpl.warrantyTitle}: ${tpl.warrantyPolicyText.slice(0, 85)}`,
-      textInfoX,
-      qrY + 17.5
+      textInfoMaxW
     );
+    doc.text(wLines, textInfoX, infoLineY);
   }
 
   // Right Column: Financial Breakdown Box
-  const finBoxW = 74;
-  const finBoxX = pageWidth - 14 - finBoxW;
   const hasShippingFee = (Number(sale.shippingFee) || 0) > 0;
-  const finBoxH = hasShippingFee ? 41 : 36;
+  const finBoxH = hasShippingFee ? (isHalfLetter ? 38 : 41) : isHalfLetter ? 33 : 36;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
   doc.roundedRect(finBoxX, summaryY, finBoxW, finBoxH, 2, 2, 'FD');
 
-  let fy = summaryY + 5.5;
-  const labelX = finBoxX + 4;
-  const valX = finBoxX + finBoxW - 4;
+  let fy = summaryY + (isHalfLetter ? 4.8 : 5.5);
+  const labelX = finBoxX + (isHalfLetter ? 3 : 4);
+  const valX = finBoxX + finBoxW - (isHalfLetter ? 3 : 4);
+  const rowStep = isHalfLetter ? 4.2 : 4.8;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(isHalfLetter ? 6.8 : 8.2);
   doc.setTextColor(71, 85, 105);
   doc.text('Subtotal Bruto:', labelX, fy);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(formatCurrencyL(sale.subtotal + itemsSaved), valX, fy, { align: 'right' });
-  fy += 4.8;
+  fy += rowStep;
 
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(225, 29, 72);
-  doc.text('Descuentos Aplicados:', labelX, fy);
+  doc.text('Descuentos:', labelX, fy);
   doc.setFont('helvetica', 'bold');
   doc.text(`-${formatCurrencyL(itemsSaved + (sale.discount || 0))}`, valX, fy, { align: 'right' });
-  fy += 4.8;
+  fy += rowStep;
 
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
@@ -2131,7 +2229,7 @@ export async function downloadSalePdf(
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(formatCurrencyL(sale.subtotal - (sale.discount || 0)), valX, fy, { align: 'right' });
-  fy += 4.8;
+  fy += rowStep;
 
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
@@ -2139,7 +2237,7 @@ export async function downloadSalePdf(
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(formatCurrencyL(sale.tax || 0), valX, fy, { align: 'right' });
-  fy += hasShippingFee ? 4.8 : 3.5;
+  fy += hasShippingFee ? rowStep : 3.2;
 
   if (hasShippingFee) {
     doc.setFont('helvetica', 'normal');
@@ -2147,27 +2245,28 @@ export async function downloadSalePdf(
     const pdfShipLbl =
       sale.paymentMethod === 'credit'
         ? sale.shippingApplyTo === 'cash'
-          ? 'Envío / Flete (Contado):'
-          : 'Envío / Flete (Crédito):'
+          ? 'Envío (Contado):'
+          : 'Envío (Crédito):'
         : 'Envío / Flete:';
     doc.text(pdfShipLbl, labelX, fy);
     doc.setFont('helvetica', 'bold');
     doc.text(formatCurrencyL(Number(sale.shippingFee) || 0), valX, fy, { align: 'right' });
-    fy += 3.5;
+    fy += 3.2;
   }
 
   // Total Bar inside Financial Box
+  const totalBarH = isHalfLetter ? 8.5 : 10;
   doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
-  doc.roundedRect(finBoxX + 2, fy, finBoxW - 4, 10, 1.5, 1.5, 'F');
+  doc.roundedRect(finBoxX + 2, fy, finBoxW - 4, totalBarH, 1.5, 1.5, 'F');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFontSize(isHalfLetter ? 8 : 9.5);
   doc.setTextColor(255, 255, 255);
-  doc.text('TOTAL L.:', labelX + 1, fy + 6.5);
-  doc.setFontSize(11);
+  doc.text('TOTAL L.:', labelX + 0.5, fy + (isHalfLetter ? 5.6 : 6.5));
+  doc.setFontSize(isHalfLetter ? 9 : 11);
   doc.setTextColor(255, 255, 255);
-  doc.text(formatCurrencyL(sale.total), valX - 1, fy + 6.5, { align: 'right' });
+  doc.text(formatCurrencyL(sale.total), valX - 0.5, fy + (isHalfLetter ? 5.6 : 6.5), { align: 'right' });
 
-  let afterSummaryY = summaryY + (hasShippingFee ? 47 : 42);
+  let afterSummaryY = Math.max(summaryY + finBoxH + 6, qrY + qrSize + 6);
 
   // Dedicated Warranty Certificate Box in Letter / Half-Letter PDF when enabled
   if (sale.warrantyInfo?.enabled && afterSummaryY + 24 < pageHeight - 20) {
@@ -2175,36 +2274,36 @@ export async function downloadSalePdf(
       sale.warrantyInfo.coverageTerms ||
       tpl.warrantyPolicyText ||
       'Garantía válida por defectos de fábrica presentando esta factura original.';
-    const wrappedTerms = doc.splitTextToSize(wBoxTerms, pageWidth - 36);
+    const wrappedTerms = doc.splitTextToSize(wBoxTerms, contentWidth - 8);
     const boxH = Math.max(18, 10 + wrappedTerms.length * 3.6 + (sale.warrantyInfo.serialOrModelNotes ? 4 : 0));
 
     doc.setFillColor(236, 253, 245);
     doc.setDrawColor(5, 150, 105);
     doc.setLineWidth(0.4);
-    doc.roundedRect(14, afterSummaryY, pageWidth - 28, boxH, 2, 2, 'FD');
+    doc.roundedRect(marginX, afterSummaryY, contentWidth, boxH, 2, 2, 'FD');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(isHalfLetter ? 7.5 : 8.5);
     doc.setTextColor(6, 95, 70);
     doc.text(
       `CERTIFICADO DE GARANTÍA — PLAZO: ${(sale.warrantyInfo.durationLabel || '30 DÍAS').toUpperCase()}`,
-      18,
+      marginX + 4,
       afterSummaryY + 5.5
     );
 
     let wy = afterSummaryY + 10;
     if (sale.warrantyInfo.serialOrModelNotes) {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.8);
+      doc.setFontSize(isHalfLetter ? 7 : 7.8);
       doc.setTextColor(15, 23, 42);
-      doc.text(`Serie / Modelo / Detalle: ${sale.warrantyInfo.serialOrModelNotes}`, 18, wy);
+      doc.text(`Serie / Modelo / Detalle: ${sale.warrantyInfo.serialOrModelNotes}`, marginX + 4, wy);
       wy += 4.2;
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
+    doc.setFontSize(isHalfLetter ? 6.8 : 7.5);
     doc.setTextColor(6, 78, 59);
-    doc.text(wrappedTerms, 18, wy);
+    doc.text(wrappedTerms, marginX + 4, wy);
 
     afterSummaryY += boxH + 6;
   }
@@ -2222,29 +2321,42 @@ export async function downloadSalePdf(
         formatCurrencyL(cp.amount),
       ]),
       theme: 'grid',
-      headStyles: { fillColor: [180, 83, 9], textColor: 255, fontSize: 7.8 },
-      bodyStyles: { fontSize: 7.8 },
+      headStyles: { fillColor: [180, 83, 9], textColor: 255, fontSize: isHalfLetter ? 6.8 : 7.8 },
+      bodyStyles: { fontSize: isHalfLetter ? 6.8 : 7.8 },
       columnStyles: { 4: { halign: 'right', fontStyle: 'bold' } },
-      margin: { left: 14, right: 14 },
+      margin: { left: marginX, right: marginX },
     });
     afterSummaryY = (doc as any).lastAutoTable.finalY + 8;
   }
 
-  // Signatures Block
-  if (tpl.showSignatureLines && afterSummaryY + 22 < pageHeight - 16) {
-    const sigY = afterSummaryY + 14;
+  // Signatures Block (proportional to page width for both Letter and Vertical Half-Letter)
+  if (tpl.showSignatureLines && afterSummaryY + 20 < pageHeight - 14) {
+    const sigY = afterSummaryY + 12;
+    const leftSigStart = marginX + (isHalfLetter ? 4 : 18);
+    const leftSigEnd = pageWidth / 2 - (isHalfLetter ? 6 : 16);
+    const rightSigStart = pageWidth / 2 + (isHalfLetter ? 6 : 16);
+    const rightSigEnd = pageWidth - marginX - (isHalfLetter ? 4 : 18);
+
     doc.setDrawColor(100, 116, 139);
     doc.setLineWidth(0.35);
-    doc.line(32, sigY, 92, sigY);
-    doc.line(pageWidth - 92, sigY, pageWidth - 32, sigY);
+    doc.line(leftSigStart, sigY, leftSigEnd, sigY);
+    doc.line(rightSigStart, sigY, rightSigEnd, sigY);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
+    doc.setFontSize(isHalfLetter ? 6.4 : 7.5);
     doc.setTextColor(71, 85, 105);
-    doc.text(`${tpl.signatureLeftLabel.toUpperCase()} (${storeName.toUpperCase()})`, 62, sigY + 4.2, {
-      align: 'center',
-    });
-    doc.text(tpl.signatureRightLabel.toUpperCase(), pageWidth - 62, sigY + 4.2, { align: 'center' });
+    doc.text(
+      `${tpl.signatureLeftLabel.toUpperCase()} (${storeName.toUpperCase()})`,
+      (leftSigStart + leftSigEnd) / 2,
+      sigY + 4.2,
+      { align: 'center' }
+    );
+    doc.text(
+      tpl.signatureRightLabel.toUpperCase(),
+      (rightSigStart + rightSigEnd) / 2,
+      sigY + 4.2,
+      { align: 'center' }
+    );
   }
 
   drawPdfPageFooters(doc, storeSettings, `Factura ${sale.saleNumber}`);
@@ -3409,6 +3521,369 @@ export async function downloadCreditStatementPdf(
 
   drawPdfPageFooters(doc, storeSettings, `Estado de Cuenta ${sale.saleNumber}`);
   doc.save(`Estado_Cuenta_${sale.saleNumber}.pdf`);
+}
+
+// ============================================================================
+// 5B. FACTURA DE CANCELADO DE CRÉDITO (HTML TÉRMICO/CARTA + PDF EJECUTIVO)
+// ============================================================================
+export function getCreditCancellationDateLabel(sale: SaleRecord): string {
+  if (sale.creditSettlement?.settledDate) {
+    return sale.creditSettlement.settledDate;
+  }
+  const payments = sale.creditPayments || [];
+  if (payments.length > 0) {
+    const latest = [...payments].sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))[0];
+    if (latest?.date) return latest.date;
+  }
+  return sale.date || new Date().toLocaleDateString('es-HN');
+}
+
+export function buildCreditCancelledInvoiceHtml(
+  sale: SaleRecord,
+  storeSettings: StoreSettings,
+  format: PrinterPaperFormat
+): string {
+  const isThermal = format === '80mm' || format === '58mm';
+  const storeName = storeSettings.storeName || 'Tienda Gosén';
+  const paid = Number(sale.amountPaid) || Number(sale.total) || 0;
+  const settlement = sale.creditSettlement;
+  const cancelledDate = getCreditCancellationDateLabel(sale);
+  const originalTotal = Number(settlement?.originalCreditTotal ?? sale.total) || 0;
+  const discountAmt = Number(settlement?.discountAmount || 0);
+  const payments = sale.creditPayments || [];
+
+  const paymentsHtml =
+    payments.length === 0 && !settlement
+      ? `<div style="font-size:${isThermal ? '10px' : '11px'};color:#64748b;font-style:italic;">Cancelación registrada en un solo pago.</div>`
+      : (() => {
+          let runningBalance = originalTotal;
+          const rows = payments
+            .map((cp, idx) => {
+              const amt = Number(cp.amount) || 0;
+              runningBalance = Math.max(0, Number((runningBalance - amt).toFixed(2)));
+              return `
+                <div style="font-size:${isThermal ? '9.5px' : '11px'};border:1px solid #e2e8f0;border-radius:6px;padding:${isThermal ? '4px 6px' : '6px 9px'};margin-bottom:5px;background:#f8fafc;">
+                  <div style="display:flex;justify-content:space-between;font-weight:700;color:#0f172a;">
+                    <span>Abono #${idx + 1} · ${cp.date}</span>
+                    <span style="color:#047857;">+ ${formatCurrencyL(amt)}</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;color:#475569;margin-top:2px;">
+                    <span>${getPaymentMethodLabel(cp.paymentMethod)}${cp.receivedBy ? ` · ${cp.receivedBy}` : ''}</span>
+                    <span>Saldo: <strong>${formatCurrencyL(runningBalance)}</strong></span>
+                  </div>
+                  ${cp.notes ? `<div style="color:#64748b;margin-top:2px;font-style:italic;">${cp.notes}</div>` : ''}
+                </div>
+              `;
+            })
+            .join('');
+
+          const settlementRow =
+            settlement && discountAmt > 0
+              ? `
+                <div style="font-size:${isThermal ? '9.5px' : '11px'};border:1px solid #a7f3d0;border-radius:6px;padding:${isThermal ? '4px 6px' : '6px 9px'};margin-bottom:5px;background:#ecfdf5;">
+                  <div style="display:flex;justify-content:space-between;font-weight:700;color:#065f46;">
+                    <span>Finiquito${settlement.paidWithin3Months ? ' (Pago 3 meses)' : ''} · ${settlement.settledDate}</span>
+                    <span>- ${formatCurrencyL(discountAmt)}</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;color:#047857;margin-top:2px;">
+                    <span>Descuento por pronto pago · ${settlement.settledBy || 'Administración'}</span>
+                    <span>Saldo: <strong>${formatCurrencyL(0)}</strong></span>
+                  </div>
+                </div>
+              `
+              : '';
+
+          return rows + settlementRow;
+        })();
+
+  return `
+    <div style="font-variant-numeric:tabular-nums;${isThermal ? '' : 'border:1px solid #cbd5e1;border-radius:12px;padding:24px;'}">
+      <div class="text-center">
+        <div style="font-size:${isThermal ? '14px' : '20px'};font-weight:900;text-transform:uppercase;color:#0f172a;">${storeName}</div>
+        ${
+          storeSettings.storeRtn
+            ? `<div style="font-size:${isThermal ? '9.5px' : '11px'};color:#475569;">RTN: ${storeSettings.storeRtn}</div>`
+            : ''
+        }
+        ${
+          storeSettings.address || storeSettings.phone
+            ? `<div style="font-size:${isThermal ? '9.5px' : '11px'};color:#475569;margin-top:1px;">${[
+                storeSettings.address,
+                storeSettings.phone ? `Tel: ${storeSettings.phone}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}</div>`
+            : ''
+        }
+        <div style="font-size:${isThermal ? '11.5px' : '14px'};font-weight:900;color:#047857;margin-top:6px;letter-spacing:0.03em;">
+          FACTURA DE CANCELACIÓN DE CRÉDITO
+        </div>
+      </div>
+
+      <div style="margin:${isThermal ? '8px auto' : '12px auto'};max-width:${isThermal ? '100%' : '290px'};border:2.5px double #047857;border-radius:8px;padding:${isThermal ? '6px 8px' : '8px 14px'};text-align:center;background:#ecfdf5;">
+        <div style="font-size:${isThermal ? '15px' : '20px'};font-weight:900;letter-spacing:0.14em;color:#047857;line-height:1.1;">
+          CANCELADO
+        </div>
+        <div style="font-size:${isThermal ? '9.5px' : '11px'};font-weight:700;color:#065f46;margin-top:3px;">
+          Liquidado el ${cancelledDate} · Saldo L. 0.00
+        </div>
+      </div>
+
+      <div class="dashed-line"></div>
+
+      <div style="font-size:${isThermal ? '10.5px' : '12px'};line-height:1.5;">
+        <div style="display:flex;justify-content:space-between;gap:8px;"><span>Cliente:</span><strong>${sale.customerName || 'Cliente'}</strong></div>
+        ${sale.customerRtn ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span>RTN / DNI:</span><span>${sale.customerRtn}</span></div>` : ''}
+        ${sale.customerPhone ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span>Teléfono:</span><span>${sale.customerPhone}</span></div>` : ''}
+        <div style="display:flex;justify-content:space-between;gap:8px;"><span>Factura N°:</span><strong>${sale.saleNumber}</strong></div>
+        <div style="display:flex;justify-content:space-between;gap:8px;"><span>Fecha de Compra:</span><span>${sale.date}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:8px;"><span>Fecha de Cancelación:</span><strong>${cancelledDate}</strong></div>
+      </div>
+
+      <div class="dashed-line"></div>
+
+      <div style="font-weight:800;font-size:${isThermal ? '10.5px' : '11.5px'};margin-bottom:5px;color:#0f172a;">
+        DETALLE DE ARTÍCULOS CANCELADOS
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:${isThermal ? '10px' : '11.5px'};">
+        <thead>
+          <tr style="border-bottom:1px solid #cbd5e1;color:#475569;text-align:left;">
+            <th style="padding:4px 0;">Artículo</th>
+            <th style="padding:4px 0;text-align:right;">Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${(sale.items || [])
+            .map(
+              (it) =>
+                `<tr style="border-bottom:1px solid #f1f5f9;">
+                  <td style="padding:4px 4px 4px 0;"><strong>${it.quantity}x</strong> ${it.name}${it.size ? ` (${it.size})` : ''}${it.code ? ` <span style="color:#64748b;">[${it.code}]</span>` : ''}</td>
+                  <td style="padding:4px 0;text-align:right;font-weight:700;white-space:nowrap;">${formatCurrencyL(it.subtotal)}</td>
+                </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+
+      <div class="dashed-line"></div>
+
+      <div style="font-weight:800;font-size:${isThermal ? '10.5px' : '11.5px'};margin-bottom:6px;color:#0f172a;">
+        HISTORIAL COMPLETO DE ABONOS (${payments.length})
+      </div>
+      ${paymentsHtml}
+
+      <div class="dashed-line"></div>
+
+      <div style="font-size:${isThermal ? '11px' : '12.5px'};">
+        ${
+          discountAmt > 0
+            ? `
+              <div style="display:flex;justify-content:space-between;margin:3px 0;"><span>Total Crédito Original:</span><strong>${formatCurrencyL(originalTotal)}</strong></div>
+              <div style="display:flex;justify-content:space-between;margin:3px 0;color:#047857;"><span>Descuento Finiquito${settlement?.paidWithin3Months ? ' (3 meses)' : ''}:</span><strong>- ${formatCurrencyL(discountAmt)}</strong></div>
+              <div style="display:flex;justify-content:space-between;margin:3px 0;"><span>Total Final Acordado:</span><strong>${formatCurrencyL(sale.total)}</strong></div>
+            `
+            : `<div style="display:flex;justify-content:space-between;margin:3px 0;"><span>Total de la Factura:</span><strong>${formatCurrencyL(sale.total)}</strong></div>`
+        }
+        <div style="display:flex;justify-content:space-between;margin:3px 0;color:#047857;">
+          <span>Total Pagado / Cancelado:</span>
+          <strong>${formatCurrencyL(paid)}</strong>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin:6px 0 4px;padding:7px 10px;border-radius:8px;background:#ecfdf5;border:1px solid #a7f3d0;font-size:${isThermal ? '12.5px' : '14.5px'};font-weight:900;color:#047857;">
+          <span>SALDO PENDIENTE:</span>
+          <span>${formatCurrencyL(0)}</span>
+        </div>
+      </div>
+
+      <div style="margin-top:10px;font-size:${isThermal ? '9.5px' : '11px'};color:#475569;text-align:center;line-height:1.45;">
+        Se hace constar que el crédito correspondiente a la factura <strong>${sale.saleNumber}</strong> ha sido cancelado en su totalidad, quedando libre de todo saldo pendiente.
+      </div>
+
+      ${
+        !isThermal
+          ? `
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:28px;padding-top:10px;font-size:11px;color:#475569;text-align:center;">
+          <div>
+            <div style="border-top:1px solid #94a3b8;padding-top:5px;font-weight:700;color:#0f172a;">Firma y Sello · ${storeName}</div>
+          </div>
+          <div>
+            <div style="border-top:1px solid #94a3b8;padding-top:5px;font-weight:700;color:#0f172a;">Recibido Conforme · ${sale.customerName || 'Cliente'}</div>
+          </div>
+        </div>
+      `
+          : `<div style="margin-top:8px;text-align:center;font-size:10px;font-weight:700;color:#0f172a;">¡Gracias por su puntualidad y preferencia!</div>`
+      }
+    </div>
+  `;
+}
+
+export async function downloadCreditCancelledInvoicePdf(
+  sale: SaleRecord,
+  storeSettings: StoreSettings
+): Promise<void> {
+  await preloadStoreLogoForPdf(storeSettings.logoUrl);
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+  const paid = Number(sale.amountPaid) || Number(sale.total) || 0;
+  const settlement = sale.creditSettlement;
+  const cancelledDate = getCreditCancellationDateLabel(sale);
+  const discountAmt = Number(settlement?.discountAmount || 0);
+  const originalTotal = Number(settlement?.originalCreditTotal ?? sale.total) || 0;
+
+  let y = drawExecutivePdfHeader(doc, {
+    storeSettings,
+    documentTitle: 'FACTURA DE CANCELACIÓN DE CRÉDITO',
+    documentNumber: `FACTURA ${sale.saleNumber}`,
+    dateLabel: `Cancelado: ${cancelledDate}`,
+    accentRgb: [4, 120, 87],
+    statusBadge: {
+      text: settlement?.paidWithin3Months ? 'CANCELADO · FINIQUITO 3M' : 'CANCELADO',
+      bgRgb: [209, 250, 229],
+      textRgb: [4, 120, 87],
+    },
+  });
+
+  // Prominent double-border CANCELADO stamp banner
+  doc.setFillColor(236, 253, 245);
+  doc.setDrawColor(4, 120, 87);
+  doc.setLineWidth(0.7);
+  doc.roundedRect(14, y, 188, 17, 2.5, 2.5, 'FD');
+  doc.setLineWidth(0.25);
+  doc.roundedRect(15.2, y + 1.2, 185.6, 14.6, 2, 2, 'S');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(4, 120, 87);
+  doc.text('CANCELADO — DEUDA LIQUIDADA AL 100%', 108, y + 7.5, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(6, 95, 70);
+  doc.text(
+    `Fecha de Compra: ${sale.date}   ·   Fecha de Cancelación: ${cancelledDate}   ·   Saldo Pendiente: L. 0.00`,
+    108,
+    y + 13.2,
+    { align: 'center' }
+  );
+  y += 22;
+
+  y = drawExecutiveKpiCards(doc, y, [
+    {
+      label: 'Cliente Titular',
+      value: (sale.customerName || 'Cliente').slice(0, 22),
+      subtext: sale.customerPhone ? `Tel: ${sale.customerPhone}` : `RTN: ${sale.customerRtn || 'N/A'}`,
+      valueRgb: [15, 23, 42],
+    },
+    {
+      label: discountAmt > 0 ? 'Total Final' : 'Total Factura',
+      value: formatCurrencyL(sale.total),
+      subtext:
+        discountAmt > 0
+          ? `Orig: ${formatCurrencyL(originalTotal)} · Desc: -${formatCurrencyL(discountAmt)}`
+          : `${sale.totalItems} artículo(s)`,
+      valueRgb: [51, 65, 85],
+    },
+    {
+      label: 'Total Pagado',
+      value: formatCurrencyL(paid),
+      subtext: `${(sale.creditPayments || []).length} abono(s) registrado(s)`,
+      valueRgb: [4, 120, 87],
+    },
+    {
+      label: 'Saldo Pendiente',
+      value: formatCurrencyL(0),
+      subtext: 'Crédito Cancelado',
+      valueRgb: [4, 120, 87],
+    },
+  ]);
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Código', 'Artículo Cancelado', 'Cant.', 'Precio Unit.', 'Subtotal']],
+    body: (sale.items || []).map((it) => [
+      it.code || '-',
+      `${it.name}${it.size ? ` (${it.size})` : ''}`,
+      String(it.quantity),
+      formatCurrencyL(it.price),
+      formatCurrencyL(it.subtotal),
+    ]),
+    theme: 'grid',
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 8.5 },
+    bodyStyles: { fontSize: 8.5 },
+    columnStyles: { 2: { halign: 'center' }, 3: { halign: 'right' }, 4: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  y = (doc as any).lastAutoTable.finalY + 7;
+
+  let runningBal = originalTotal;
+  const paymentRows =
+    (sale.creditPayments || []).length === 0
+      ? [[cancelledDate, 'Pago Total', settlement?.settledBy || 'Caja', 'Cancelación completa', formatCurrencyL(paid), formatCurrencyL(0)]]
+      : (sale.creditPayments || []).map((cp, idx) => {
+          const amt = Number(cp.amount) || 0;
+          runningBal = Math.max(0, Number((runningBal - amt).toFixed(2)));
+          return [
+            `#${idx + 1} · ${cp.date}`,
+            getPaymentMethodLabel(cp.paymentMethod),
+            cp.receivedBy || 'Caja',
+            cp.notes || '-',
+            formatCurrencyL(amt),
+            formatCurrencyL(runningBal),
+          ];
+        });
+
+  if (settlement && discountAmt > 0) {
+    paymentRows.push([
+      settlement.settledDate,
+      settlement.paidWithin3Months ? 'Descuento 3 Meses' : 'Descuento Finiquito',
+      settlement.settledBy || 'Administración',
+      settlement.notes || 'Saldo restante descontado por finiquito',
+      `- ${formatCurrencyL(discountAmt)}`,
+      formatCurrencyL(0),
+    ]);
+  }
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Abono y Fecha', 'Método', 'Recibido por', 'Nota', 'Monto', 'Saldo']],
+    body: paymentRows,
+    theme: 'grid',
+    headStyles: { fillColor: [4, 120, 87], textColor: 255, fontSize: 8.5 },
+    bodyStyles: { fontSize: 8 },
+    columnStyles: {
+      4: { halign: 'right', fontStyle: 'bold' },
+      5: { halign: 'right', fontStyle: 'bold' },
+    },
+    margin: { left: 14, right: 14 },
+  });
+
+  y = (doc as any).lastAutoTable.finalY + 10;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  if (y > pageHeight - 42) {
+    doc.addPage();
+    y = 24;
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Se hace constar que el crédito correspondiente a la factura ${sale.saleNumber} ha sido cancelado en su totalidad, quedando sin saldo pendiente.`,
+    108,
+    y,
+    { align: 'center', maxWidth: 180 }
+  );
+
+  y += 18;
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.line(24, y, 92, y);
+  doc.line(124, y, 192, y);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Firma y Sello · ${storeSettings.storeName || 'Tienda'}`, 58, y + 4.5, { align: 'center' });
+  doc.text(`Recibido Conforme · ${(sale.customerName || 'Cliente').slice(0, 26)}`, 158, y + 4.5, { align: 'center' });
+
+  drawPdfPageFooters(doc, storeSettings, `Factura Cancelada ${sale.saleNumber}`);
+  doc.save(`Factura_Cancelado_${sale.saleNumber}.pdf`);
 }
 
 // ============================================================================
