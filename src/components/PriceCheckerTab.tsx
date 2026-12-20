@@ -44,6 +44,7 @@ import {
   MessageCircle,
   Loader2,
   Eye,
+  EyeOff,
   Truck,
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeScannerState } from 'html5-qrcode';
@@ -109,6 +110,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isCloudSearching, setIsCloudSearching] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [showCostPrice, setShowCostPrice] = useState(false);
   const cloudLookupSeqRef = useRef<number>(0);
   const [defaultCreditMarkupPct, setDefaultCreditMarkupPct] = useState<number>(() =>
     loadDefaultCreditMarkupPct()
@@ -179,6 +181,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
     setShippingCostInput('');
     setShippingMarginInput('');
     setShippingApplyTo('credit');
+    setShowCostPrice(false);
   }, [selectedCreditSeedKey]);
 
   // Active warehouses for this store (only shown when the company uses the Bodegas module)
@@ -352,6 +355,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
 
   const handleSelectSuggestion = (product: Product) => {
     playSound('beep');
+    setShowCostPrice(false);
     setSelectedProduct(product);
     setSearchedCode(product.code);
     setInputCode('');
@@ -368,6 +372,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
     const compactQuery = normalizeCodeCompact(raw);
     const noZeroQuery = stripLeadingZeros(compactQuery);
     if (!normQuery && !compactQuery) return;
+    setShowCostPrice(false);
 
     const currentInventory = inventoryRef.current;
 
@@ -453,6 +458,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
 
   // Camera Scanner
   const startScanner = async () => {
+    setShowCostPrice(false);
     setCameraError(null);
 
     if (
@@ -791,7 +797,7 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                                 </p>
                               );
                             })()}
-                          {canViewCostPrice && (Number(item.cost) || 0) > 0 && (
+                          {canViewCostPrice && showCostPrice && (Number(item.cost) || 0) > 0 && (
                             <p className="text-[10px] font-bold text-slate-600 tabular-nums whitespace-nowrap mt-0.5">
                               Costo: L&nbsp;{Number(item.cost).toFixed(2)}
                             </p>
@@ -1062,42 +1068,70 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                       )}
                     </div>
 
-                    {canViewCostPrice && (
-                      <div className="rounded-2xl p-4 sm:p-5 border border-slate-200 bg-slate-50/95 flex flex-col items-center justify-center shadow-inner">
-                        <div className="flex items-center justify-center gap-1.5 mb-1 flex-wrap">
-                          <Eye className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                          <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                            Precio Costo
-                          </p>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
-                            Uso Interno
-                          </span>
-                        </div>
-
-                        {unitCost > 0 ? (
-                          <>
-                            <p className="text-4xl sm:text-5xl font-black tracking-tight tabular-nums whitespace-nowrap text-slate-900">
-                              L&nbsp;{unitCost.toFixed(2)}
-                            </p>
-                            {finalPrice > 0 && (
-                              <p
-                                className={`text-xs font-bold tabular-nums mt-1.5 ${
-                                  finalPrice - unitCost >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                                }`}
-                              >
-                                Ganancia contado: {finalPrice - unitCost >= 0 ? '+' : '-'}L&nbsp;
-                                {Math.abs(finalPrice - unitCost).toFixed(2)} (
-                                {(((finalPrice - unitCost) / unitCost) * 100).toFixed(1)}% s/costo)
+                    {canViewCostPrice &&
+                      (showCostPrice ? (
+                        <div className="rounded-2xl p-4 sm:p-5 border border-slate-200 bg-slate-50/95 flex flex-col items-center justify-center shadow-inner relative">
+                          <div className="w-full flex items-center justify-between gap-2 mb-1.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Eye className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                              <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                                Precio Costo
                               </p>
-                            )}
-                          </>
-                        ) : (
-                          <p className="text-xl sm:text-2xl font-bold text-slate-400">
-                            Sin costo registrado
-                          </p>
-                        )}
-                      </div>
-                    )}
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
+                                Uso Interno
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playSound('click');
+                                setShowCostPrice(false);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 active:scale-[0.98] text-slate-700 text-[11px] font-bold transition-all cursor-pointer shrink-0"
+                            >
+                              <EyeOff className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <span>Ocultar</span>
+                            </button>
+                          </div>
+
+                          {unitCost > 0 ? (
+                            <>
+                              <p className="text-4xl sm:text-5xl font-black tracking-tight tabular-nums whitespace-nowrap text-slate-900">
+                                L&nbsp;{unitCost.toFixed(2)}
+                              </p>
+                              {finalPrice > 0 && (
+                                <p
+                                  className={`text-xs font-bold tabular-nums mt-1.5 ${
+                                    finalPrice - unitCost >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                                  }`}
+                                >
+                                  Ganancia contado: {finalPrice - unitCost >= 0 ? '+' : '-'}L&nbsp;
+                                  {Math.abs(finalPrice - unitCost).toFixed(2)} (
+                                  {(((finalPrice - unitCost) / unitCost) * 100).toFixed(1)}% s/costo)
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-xl sm:text-2xl font-bold text-slate-400">
+                              Sin costo registrado
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playSound('click');
+                              setShowCostPrice(true);
+                            }}
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 active:scale-[0.98] text-slate-600 hover:text-slate-900 text-xs font-bold transition-all cursor-pointer shadow-2xs"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span>Ver precio costo</span>
+                          </button>
+                        </div>
+                      ))}
 
                     {canUseCreditCalculator && isCreditEligible ? (
                       <div className="rounded-2xl border border-slate-200 bg-white text-left overflow-hidden shadow-xs">
@@ -1521,34 +1555,64 @@ export const PriceCheckerTab: React.FC<PriceCheckerTabProps> = ({
                             )}
                           </div>
 
-                          {/* Quiet Internal Profit Bar (Unboxed tabular metadata) */}
-                          <div className="px-4 sm:px-5 py-3 bg-slate-50/80 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs tabular-nums">
-                            <span className="text-slate-500">
-                              {shippingCostVal > 0 ? 'Costo (art. + envío): ' : 'Costo: '}
-                              <strong className="text-slate-800 font-semibold">
-                                {totalCostWithShipping > 0
-                                  ? `L\u00A0${totalCostWithShipping.toFixed(2)}`
-                                  : 'Sin costo'}
-                              </strong>
-                            </span>
-                            <span className="text-slate-500">
-                              Ganancia:{' '}
-                              <strong
-                                className={`font-bold ${
-                                  creditProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                                }`}
-                              >
-                                {creditProfit >= 0 ? '+' : '-'}L&nbsp;
-                                {Math.abs(creditProfit).toFixed(2)}
-                              </strong>
-                              {totalCostWithShipping > 0 && (
+                          {/* Quiet Internal Profit Bar (Hidden by default until user taps to reveal cost) */}
+                          {canViewCostPrice &&
+                            (showCostPrice ? (
+                              <div className="px-4 sm:px-5 py-3 bg-slate-50/80 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs tabular-nums">
                                 <span className="text-slate-500">
-                                  {' '}
-                                  ({creditRoiOnCostPct.toFixed(0)}% s/costo)
+                                  {shippingCostVal > 0 ? 'Costo (art. + envío): ' : 'Costo: '}
+                                  <strong className="text-slate-800 font-semibold">
+                                    {totalCostWithShipping > 0
+                                      ? `L\u00A0${totalCostWithShipping.toFixed(2)}`
+                                      : 'Sin costo'}
+                                  </strong>
                                 </span>
-                              )}
-                            </span>
-                          </div>
+                                <div className="flex items-center gap-3 flex-wrap">
+                                  <span className="text-slate-500">
+                                    Ganancia:{' '}
+                                    <strong
+                                      className={`font-bold ${
+                                        creditProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                                      }`}
+                                    >
+                                      {creditProfit >= 0 ? '+' : '-'}L&nbsp;
+                                      {Math.abs(creditProfit).toFixed(2)}
+                                    </strong>
+                                    {totalCostWithShipping > 0 && (
+                                      <span className="text-slate-500">
+                                        {' '}
+                                        ({creditRoiOnCostPct.toFixed(0)}% s/costo)
+                                      </span>
+                                    )}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playSound('click');
+                                      setShowCostPrice(false);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-[11px] font-bold transition-colors cursor-pointer"
+                                  >
+                                    <EyeOff className="w-3 h-3 shrink-0" />
+                                    <span>Ocultar</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="px-4 sm:px-5 py-2.5 bg-slate-50/70 flex items-center justify-center">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    playSound('click');
+                                    setShowCostPrice(true);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Ver costo y ganancia interna</span>
+                                </button>
+                              </div>
+                            ))}
 
                           {/* Clean Actions Footer */}
                           <div className="p-4 sm:p-5 space-y-2.5 bg-white">
