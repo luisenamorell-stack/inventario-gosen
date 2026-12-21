@@ -2673,7 +2673,11 @@ export const App: React.FC = () => {
   };
 
   // Inventory Handlers (Optimistic local + cache update, 0 collection re-reads)
-  const handleSaveProduct = async (product: Product, oldCode?: string) => {
+  const handleSaveProduct = async (
+    product: Product,
+    oldCode?: string,
+    options?: { explicitClearImg?: boolean; explicitClearImg2?: boolean }
+  ) => {
     const cleanOld = (oldCode || product.code || '').trim().toLowerCase();
     const cleanNew = (product.code || '').trim().toLowerCase();
     const isExisting = inventory.some(
@@ -2699,10 +2703,19 @@ export const App: React.FC = () => {
 
     setIsSyncing(true);
     try {
-      const existingById = product.id
-        ? inventory.find((p) => p.id === product.id)
-        : undefined;
-      const effectiveOldCode = (oldCode || existingById?.code || '').trim();
+      const existingMatch = inventory.find(
+        (p) =>
+          (product.id && p.id === product.id) ||
+          (cleanOld && p.code.trim().toLowerCase() === cleanOld) ||
+          p.code.trim().toLowerCase() === cleanNew
+      );
+      const effectiveOldCode = (oldCode || existingMatch?.code || '').trim();
+      const preservedImg =
+        (product.img || '').trim() ||
+        (!options?.explicitClearImg ? (existingMatch?.img || '').trim() : '');
+      const preservedImg2 =
+        (product.img2 || '').trim() ||
+        (!options?.explicitClearImg2 ? (existingMatch?.img2 || '').trim() : '');
 
       const normalizedProduct: Product = {
         ...product,
@@ -2712,6 +2725,8 @@ export const App: React.FC = () => {
         name: product.name.trim(),
         category: (product.category || 'Otros').trim(),
         supplier: (product.supplier || '').trim(),
+        img: preservedImg,
+        img2: preservedImg2 || undefined,
       };
 
       // Record local upsert and tombstone old SKU BEFORE updating cache so old SKU is never re-merged
@@ -2751,7 +2766,12 @@ export const App: React.FC = () => {
         return next;
       });
 
-      await saveProductToFirestore(normalizedProduct, effectiveOldCode || undefined, activeCompanyId);
+      await saveProductToFirestore(
+        normalizedProduct,
+        effectiveOldCode || undefined,
+        activeCompanyId,
+        options
+      );
       setLastSyncTime(new Date());
 
       logActivityInFirestore(
@@ -2768,7 +2788,10 @@ export const App: React.FC = () => {
       showToast(`"${product.name}" guardado y sincronizado`, 'success');
     } catch (err: any) {
       console.error('Error saving product:', err);
-      showToast('Error al guardar en Firestore: ' + (err.message || 'desconocido'), 'error');
+      showToast(
+        'No se pudo sincronizar en la nube (intenta guardar de nuevo): ' + (err.message || 'desconocido'),
+        'error'
+      );
     } finally {
       setTimeout(() => setIsSyncing(false), 400);
     }

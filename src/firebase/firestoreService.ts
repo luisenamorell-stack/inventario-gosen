@@ -11,6 +11,7 @@ import {
   limit,
   WriteBatch
 } from 'firebase/firestore/lite';
+import { recompressDataUrl } from './storageService';
 import {
   Product,
   Supplier,
@@ -118,8 +119,13 @@ export function isQuotaOrNetworkError(error: unknown): boolean {
   return (
     isQuota ||
     code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
     msg.includes('offline') ||
     msg.includes('timed out') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('network') ||
     msg.includes('failed to get document')
   );
 }
@@ -1099,6 +1105,7 @@ export function recordLocalProductSave(
   mut.explicitDeletedCodes = mut.explicitDeletedCodes.filter((c) => c !== cleanNew);
   mut.deletedCodes = mut.deletedCodes.filter((c) => c !== cleanNew);
   const newScopedId = getScopedDocId(product.code, slug);
+  invalidatePublicProductImageCache(newScopedId);
   mut.deletedIds = mut.deletedIds.filter(
     (id) =>
       id !== newScopedId &&
@@ -1106,13 +1113,9 @@ export function recordLocalProductSave(
   );
   if (product.img) {
     memoryImageMap.set(`${slug}__${cleanNew}`, product.img);
-  } else {
-    memoryImageMap.delete(`${slug}__${cleanNew}`);
   }
   if (product.img2) {
     memoryImage2Map.set(`${slug}__${cleanNew}`, product.img2);
-  } else {
-    memoryImage2Map.delete(`${slug}__${cleanNew}`);
   }
   if (!mut.unsyncedCodes.includes(cleanNew)) {
     mut.unsyncedCodes.push(cleanNew);
@@ -2692,6 +2695,12 @@ export function getCachedPublicProductImages(docId: string): { img: string; img2
   return publicImageMemoryCache.get(docId) || null;
 }
 
+export function invalidatePublicProductImageCache(docId: string): void {
+  const cleanDocId = String(docId || '').trim();
+  if (!cleanDocId) return;
+  publicImageMemoryCache.delete(cleanDocId);
+}
+
 export async function fetchPublicProductImagesByDocId(
   docId: string
 ): Promise<{ img: string; img2?: string } | null> {
@@ -2699,7 +2708,7 @@ export async function fetchPublicProductImagesByDocId(
   if (!cleanDocId) return null;
 
   const cached = publicImageMemoryCache.get(cleanDocId);
-  if (cached) return cached;
+  if (cached && (cached.img || cached.img2)) return cached;
 
   const existing = publicImageInFlight.get(cleanDocId);
   if (existing) return existing;
@@ -2709,7 +2718,7 @@ export async function fetchPublicProductImagesByDocId(
       cleanDocId
     )}?mask.fieldPaths=img&mask.fieldPaths=img2&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
     try {
-      const res = await fetchJsonWithTimeout(url, { method: 'GET' }, 10000);
+      const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 10000);
       if (!res.ok) return null;
       const json = await res.json();
       const fields = decodeFirestoreRestFields(json?.fields);
@@ -2717,7 +2726,10 @@ export async function fetchPublicProductImagesByDocId(
         img: typeof fields.img === 'string' ? fields.img : '',
         img2: typeof fields.img2 === 'string' && fields.img2 ? fields.img2 : undefined,
       };
-      publicImageMemoryCache.set(cleanDocId, result);
+      // Only cache non-empty images so newly uploaded photos are never masked by a stale empty cache entry
+      if (result.img || result.img2) {
+        publicImageMemoryCache.set(cleanDocId, result);
+      }
       return result;
     } catch {
       return null;
@@ -3853,7 +3865,8 @@ export async function pushProductSaveToBackendHub(
   product?: Product,
   oldCode?: string,
   companyId = getActiveCompanyId(),
-  products?: Product[]
+  products?: Product[],
+  options?: { explicitClearImg?: boolean; explicitClearImg2?: boolean }
 ): Promise<void> {
   if (typeof window === 'undefined') return;
   const slug = isGyGAlias(companyId) ? 'tiendagyg' : normalizeCompanySlug(companyId);
@@ -3862,6 +3875,8 @@ export async function pushProductSaveToBackendHub(
     product,
     products,
     oldCode,
+    explicitClearImg: Boolean(options?.explicitClearImg),
+    explicitClearImg2: Boolean(options?.explicitClearImg2),
   };
   try {
     const res = await fetch('/api/cloud-sync/product-save', {
@@ -4195,15 +4210,50 @@ export function subscribeToInventory(
 export async function saveProductToFirestore(
   product: Product,
   oldCode?: string,
-  companyId = getActiveCompanyId()
+  companyId = getActiveCompanyId(),
+  options?: { explicitClearImg?: boolean; explicitClearImg2?: boolean }
 ): Promise<void> {
   const isGyG = isGyGAlias(companyId);
   const slug = isGyG ? 'tiendagyg' : resolveCompanySlugFromInput(companyId);
   const canonical = canonicalizeCompanySlug(slug);
   const docId = getScopedDocId(product.code, slug);
+  const cleanCodeKey = (product.code || '').trim().toLowerCase();
 
-  recordLocalProductSave(product, oldCode, slug);
-  pushProductSaveToBackendHub(product, oldCode, slug).catch(() => {});
+  invalidatePublicProductImageCache(docId);
+  if (options?.explicitClearImg && cleanCodeKey) {
+    memoryImageMap.delete(`${slug}__${cleanCodeKey}`);
+  }
+  if (options?.explicitClearImg2 && cleanCodeKey) {
+    memoryImage2Map.delete(`${slug}__${cleanCodeKey}`);
+  }
+
+  // Ensure any inline base64 photo is guaranteed compact enough for Firestore's 1MB document limit
+  // (even when storing 2 photos on the same document).
+  let preparedImg1 = (product.img || '').trim();
+  let preparedImg2 = (product.img2 || '').trim();
+  if (preparedImg1.startsWith('data:image/') && preparedImg1.length > 360_000) {
+    preparedImg1 = await recompressDataUrl(preparedImg1, 340_000);
+  }
+  if (preparedImg2.startsWith('data:image/') && preparedImg2.length > 360_000) {
+    preparedImg2 = await recompressDataUrl(preparedImg2, 340_000);
+  }
+  if (
+    preparedImg1.startsWith('data:image/') &&
+    preparedImg2.startsWith('data:image/') &&
+    preparedImg1.length + preparedImg2.length > 740_000
+  ) {
+    preparedImg1 = await recompressDataUrl(preparedImg1, 320_000);
+    preparedImg2 = await recompressDataUrl(preparedImg2, 320_000);
+  }
+
+  const productToPersist: Product = {
+    ...product,
+    img: preparedImg1,
+    img2: preparedImg2 || undefined,
+  };
+
+  recordLocalProductSave(productToPersist, oldCode, slug);
+  pushProductSaveToBackendHub(productToPersist, oldCode, slug, undefined, options).catch(() => {});
 
   // If renaming a SKU whose image is a lightweight Hub proxy URL, resolve the real image so the new Firestore doc keeps it
   let resolvedRenamedImg1 = '';
@@ -4213,15 +4263,18 @@ export async function saveProductToFirestore(
   );
   if (isRenamingCode) {
     const oldDocId = getScopedDocId(oldCode!.trim(), slug);
-    if (isHubProxyImageUrl(product.img)) {
-      resolvedRenamedImg1 = await resolveRealImageFromProxyUrl(product.img!, oldDocId, 1);
+    if (isHubProxyImageUrl(preparedImg1)) {
+      resolvedRenamedImg1 = await resolveRealImageFromProxyUrl(preparedImg1, oldDocId, 1);
     }
-    if (isHubProxyImageUrl(product.img2)) {
-      resolvedRenamedImg2 = await resolveRealImageFromProxyUrl(product.img2!, oldDocId, 2);
+    if (isHubProxyImageUrl(preparedImg2)) {
+      resolvedRenamedImg2 = await resolveRealImageFromProxyUrl(preparedImg2, oldDocId, 2);
     }
   }
 
-  const buildPayload = (includeImage: boolean): Record<string, any> => {
+  const buildPayload = (
+    overrideImg1 = preparedImg1,
+    overrideImg2 = preparedImg2
+  ): Record<string, any> => {
     const payload: Record<string, any> = {
       companyId: slug,
       code: product.code.trim(),
@@ -4245,35 +4298,37 @@ export async function saveProductToFirestore(
       payload.color = (product.color || '').trim();
     }
     if (product.supplier !== undefined) payload.supplier = (product.supplier || '').trim();
-    const isSkuRename = Boolean(
-      oldCode && oldCode.trim().toLowerCase() !== product.code.trim().toLowerCase()
-    );
-    const img1Str = (product.img || '').trim();
-    const img2Str = (product.img2 || '').trim();
-    if (includeImage) {
-      // Never overwrite real Firestore images with a lightweight Hub proxy URL during merge writes
-      if (!isHubProxyImageUrl(img1Str)) {
-        if (img1Str.length <= 900_000) {
-          payload.img = img1Str;
-        }
-      } else if (isSkuRename && resolvedRenamedImg1 && resolvedRenamedImg1.length <= 900_000) {
-        payload.img = resolvedRenamedImg1;
+
+    const img1Str = (overrideImg1 || '').trim();
+    const img2Str = (overrideImg2 || '').trim();
+
+    // Never overwrite existing Firestore images with a lightweight Hub proxy URL or an accidental empty string
+    if (img1Str && !isHubProxyImageUrl(img1Str)) {
+      if (img1Str.length <= 860_000) {
+        payload.img = img1Str;
       }
-      if (!isHubProxyImageUrl(img2Str)) {
-        if (img2Str.length <= 900_000 && img1Str.length + img2Str.length <= 940_000) {
-          payload.img2 = img2Str;
-        } else if (!img2Str) {
-          payload.img2 = '';
-        }
-      } else if (
-        isSkuRename &&
-        resolvedRenamedImg2 &&
-        resolvedRenamedImg2.length <= 900_000 &&
-        (resolvedRenamedImg1.length + resolvedRenamedImg2.length <= 940_000)
-      ) {
-        payload.img2 = resolvedRenamedImg2;
-      }
+    } else if (options?.explicitClearImg && !img1Str) {
+      payload.img = '';
+    } else if (isRenamingCode && resolvedRenamedImg1 && resolvedRenamedImg1.length <= 860_000) {
+      payload.img = resolvedRenamedImg1;
     }
+
+    if (img2Str && !isHubProxyImageUrl(img2Str)) {
+      const effectiveImg1Len = typeof payload.img === 'string' ? payload.img.length : 0;
+      if (img2Str.length <= 860_000 && effectiveImg1Len + img2Str.length <= 920_000) {
+        payload.img2 = img2Str;
+      }
+    } else if (options?.explicitClearImg2 && !img2Str) {
+      payload.img2 = '';
+    } else if (
+      isRenamingCode &&
+      resolvedRenamedImg2 &&
+      resolvedRenamedImg2.length <= 860_000 &&
+      resolvedRenamedImg1.length + resolvedRenamedImg2.length <= 920_000
+    ) {
+      payload.img2 = resolvedRenamedImg2;
+    }
+
     if (product.warehouseStocks && typeof product.warehouseStocks === 'object') {
       payload.warehouseStocks = product.warehouseStocks;
     }
@@ -4285,11 +4340,24 @@ export async function saveProductToFirestore(
     return stripUndefinedDeep(payload);
   };
 
+  const docRef = doc(db, 'inventory', docId);
+  const renamedOldCode = isRenamingCode ? oldCode!.trim() : undefined;
+
+  const finalizeSyncSuccess = async () => {
+    markProductsSyncedToCloud([product.code], slug);
+    invalidatePublicProductImageCache(docId);
+    await touchInventorySyncStamp(undefined, slug, renamedOldCode);
+    if (isGyG) {
+      await touchInventorySyncStamp(undefined, 'comercial-gyg', renamedOldCode).catch(() => {});
+      await touchInventorySyncStamp(undefined, 'comercialgyg', renamedOldCode).catch(() => {});
+    }
+  };
+
   try {
     const batch = writeBatch(db);
 
-    if (oldCode && oldCode.trim().toLowerCase() !== product.code.trim().toLowerCase()) {
-      const cleanOldCode = oldCode.trim();
+    if (isRenamingCode) {
+      const cleanOldCode = oldCode!.trim();
       const idsToDelete = new Set<string>([
         getScopedDocId(cleanOldCode, slug),
         getScopedDocId(cleanOldCode, canonical),
@@ -4329,32 +4397,37 @@ export async function saveProductToFirestore(
       }
     }
 
-    const docRef = doc(db, 'inventory', docId);
-    batch.set(docRef, buildPayload(true), { merge: true });
+    batch.set(docRef, buildPayload(), { merge: true });
     await batch.commit();
-    markProductsSyncedToCloud([product.code], slug);
-
-    const renamedOldCode =
-      oldCode && oldCode.trim().toLowerCase() !== product.code.trim().toLowerCase()
-        ? oldCode.trim()
-        : undefined;
-    await touchInventorySyncStamp(undefined, slug, renamedOldCode);
-    if (isGyG) {
-      await touchInventorySyncStamp(undefined, 'comercial-gyg', renamedOldCode).catch(() => {});
-      await touchInventorySyncStamp(undefined, 'comercialgyg', renamedOldCode).catch(() => {});
-    }
+    await finalizeSyncSuccess();
   } catch (error) {
-    // If commit failed due to oversized base64 image exceeding 1MB limit, retry without the oversized image
-    if (product.img && product.img.length > 200_000 && !isQuotaOrNetworkError(error)) {
-      try {
-        const docRef = doc(db, 'inventory', docId);
-        await setDoc(docRef, buildPayload(false), { merge: true });
-        markProductsSyncedToCloud([product.code], slug);
-        await touchInventorySyncStamp(undefined, slug);
-        return;
-      } catch {}
+    // NEVER silently strip the photo! First retry with tighter compression (keeping the photo intact)
+    // and direct setDoc (in case batch deletes failed or payload was near 1MB).
+    try {
+      let retryImg1 = preparedImg1;
+      let retryImg2 = preparedImg2;
+      if (retryImg1.startsWith('data:image/') && retryImg1.length > 180_000) {
+        retryImg1 = await recompressDataUrl(retryImg1, 180_000);
+      }
+      if (retryImg2.startsWith('data:image/') && retryImg2.length > 180_000) {
+        retryImg2 = await recompressDataUrl(retryImg2, 180_000);
+      }
+      await setDoc(docRef, buildPayload(retryImg1, retryImg2), { merge: true });
+      if (retryImg1 !== preparedImg1 || retryImg2 !== preparedImg2) {
+        const tightenedProduct: Product = {
+          ...productToPersist,
+          img: retryImg1,
+          img2: retryImg2 || undefined,
+        };
+        recordLocalProductSave(tightenedProduct, oldCode, slug);
+        pushProductSaveToBackendHub(tightenedProduct, oldCode, slug, undefined, options).catch(() => {});
+      }
+      await finalizeSyncSuccess();
+      return;
+    } catch (retryErr) {
+      console.error('Failed to persist product with image to Firestore:', retryErr);
+      throw retryErr;
     }
-    console.warn('Product saved in local cache; cloud sync deferred:', error);
   }
 }
 

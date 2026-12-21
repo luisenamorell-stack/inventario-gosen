@@ -78,7 +78,11 @@ interface InventoryViewProps {
   onClearInitialSearch?: () => void;
   maxProducts?: number;
   saasAdminPhone?: string;
-  onSaveProduct: (product: Product, oldCode?: string) => void;
+  onSaveProduct: (
+    product: Product,
+    oldCode?: string,
+    options?: { explicitClearImg?: boolean; explicitClearImg2?: boolean }
+  ) => void;
   onBulkSaveProducts?: (
     products: Product[],
     newSuppliers: Supplier[],
@@ -702,7 +706,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       img2: formData.img2.trim(),
     };
 
-    onSaveProduct(savedItem, editingProduct?.code);
+    const explicitClearImg = Boolean(editingProduct?.img && !formData.img.trim());
+    const explicitClearImg2 = Boolean(editingProduct?.img2 && !formData.img2.trim());
+    onSaveProduct(savedItem, editingProduct?.code, {
+      explicitClearImg,
+      explicitClearImg2,
+    });
 
     if (keepOpenForNext && !editingProduct) {
       // Immediately prepare the next sequential SKU passing savedItem.code as already used

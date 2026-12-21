@@ -50,12 +50,13 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   const handleProcessFile = async (file: File) => {
     if (!file) return;
 
-    if (!file.type.startsWith('image/')) {
+    const looksLikeImageByName = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name || '');
+    if (!file.type.startsWith('image/') && !(file.type === '' && looksLikeImageByName)) {
       if (showToast) showToast('El archivo seleccionado no es una imagen válida', 'warning');
       return;
     }
 
-    // Limit raw file to 25MB (will be compressed down to <300KB)
+    // Limit raw file to 25MB (will be compressed down to <340KB)
     if (file.size > 25 * 1024 * 1024) {
       if (showToast) showToast('La imagen es demasiado grande (máximo 25MB)', 'warning');
       return;
@@ -72,13 +73,17 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
 
       onChange(downloadUrl);
       if (showToast) {
-        showToast('Foto subida a Firebase Storage exitosamente', 'success');
+        showToast('Foto cargada. Recuerda tocar "Guardar Cambios" para guardarla.', 'success');
       }
     } catch (err: any) {
-      console.error('Error uploading image to Firebase Storage:', err);
-      setErrorMsg('No se pudo subir a Storage. Puedes intentar de nuevo o ingresar una URL.');
+      console.error('Error uploading image:', err);
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'No se pudo procesar la imagen. Intenta con otra foto JPG o PNG.';
+      setErrorMsg(msg);
       if (showToast) {
-        showToast('Error al subir imagen a Firebase Storage', 'error');
+        showToast(msg, 'error');
       }
     } finally {
       setUploadingState(false);
@@ -166,7 +171,17 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
               {value.startsWith('data:') ? 'Imagen optimizada lista (Toca la foto para ampliar)' : value}
             </p>
 
-            <div className="flex items-center gap-2 mt-2">
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isUploading}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-3 h-3 text-emerald-600" />
+                <span>Cambiar (Galería/PC)</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
@@ -174,7 +189,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Camera className="w-3 h-3 text-emerald-600" />
-                <span>Cambiar Foto</span>
+                <span>Cámara</span>
               </button>
 
               <button

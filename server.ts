@@ -3494,22 +3494,25 @@ app.get('/api/public/catalog/image', async (req, res) => {
   }
 
   if (!rawImg) {
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(404).end();
   }
 
   if (rawImg.startsWith('data:image/')) {
-    const match = rawImg.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif|avif));base64,(.+)$/i);
+    const match = rawImg.match(/^data:(image\/[a-z0-9.+-]+)(?:;[^;,]+)*;base64,([\s\S]+)$/i);
     if (!match) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(404).end();
     }
     const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
     try {
-      const buf = Buffer.from(match[2], 'base64');
+      const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
       res.setHeader('Content-Type', mime);
       res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
       res.setHeader('Content-Length', String(buf.length));
       return res.status(200).send(buf);
     } catch {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(500).end();
     }
   }
@@ -3519,6 +3522,7 @@ app.get('/api/public/catalog/image', async (req, res) => {
     return res.redirect(302, rawImg);
   }
 
+  res.setHeader('Cache-Control', 'no-store');
   return res.status(404).end();
 });
 
@@ -4082,6 +4086,9 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, async (req, res) => {
           updatedAt: Math.max(incomingTs, existingTs, 1),
         };
 
+        if (mergedItem.img !== existing.img || mergedItem.img2 !== existing.img2) {
+          invalidateSingleImageRestCache(slug, codeKey);
+        }
         if (
           mergedItem.name !== existing.name ||
           mergedItem.price !== existing.price ||
@@ -4141,7 +4148,7 @@ app.post('/api/cloud-sync/inventory', requireAuthSession, async (req, res) => {
 // 3. Direct Single/Bulk Product Save on Server
 app.post('/api/cloud-sync/product-save', requireAuthSession, (req, res) => {
   try {
-    const { companyId, product, products, oldCode } = req.body || {};
+    const { companyId, product, products, oldCode, explicitClearImg, explicitClearImg2 } = req.body || {};
     const slug = normalizeServerCompanySlug(companyId);
     if (!assertTenantAccess(req, res, slug)) return;
     const tenant = getTenantStore(slug);
@@ -4190,7 +4197,7 @@ app.post('/api/cloud-sync/product-save', requireAuthSession, (req, res) => {
       } else if (typeof p.img === 'string' && p.img.trim()) {
         resolvedImg = p.img.trim();
         invalidateSingleImageRestCache(slug, codeKey);
-      } else if (isSingleExplicitSave && 'img' in p && p.img === '') {
+      } else if (isSingleExplicitSave && Boolean(explicitClearImg) && 'img' in p && p.img === '') {
         resolvedImg = '';
         invalidateSingleImageRestCache(slug, codeKey);
       } else {
@@ -4203,7 +4210,7 @@ app.post('/api/cloud-sync/product-save', requireAuthSession, (req, res) => {
       } else if (typeof p.img2 === 'string' && p.img2.trim()) {
         resolvedImg2 = p.img2.trim();
         invalidateSingleImageRestCache(slug, codeKey);
-      } else if (isSingleExplicitSave && 'img2' in p && p.img2 === '') {
+      } else if (isSingleExplicitSave && Boolean(explicitClearImg2) && 'img2' in p && p.img2 === '') {
         resolvedImg2 = undefined;
         invalidateSingleImageRestCache(slug, codeKey);
       } else {
