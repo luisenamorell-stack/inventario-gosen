@@ -2223,6 +2223,7 @@ export async function fetchPublicCatalogFromHub(
   try {
     const res = await fetch(`/api/public/catalog?empresa=${encodeURIComponent(slug)}`, {
       headers: getAuthHeaders(),
+      cache: 'no-store',
       signal: controller?.signal,
     });
     if (!res.ok) return null;
@@ -2665,6 +2666,8 @@ async function fetchPublicCatalogItemsViaRest(companyId = getActiveCompanyId()):
 
 // Concurrency-limited lazy image loader for public catalog cards (avoids downloading 100+ MB on initial load)
 const publicImageMemoryCache = new Map<string, { img: string; img2?: string }>();
+const publicImageEmptyCheckedAt = new Map<string, number>();
+const PUBLIC_IMAGE_EMPTY_RECHECK_MS = 15_000;
 const publicImageInFlight = new Map<string, Promise<{ img: string; img2?: string } | null>>();
 const publicImageQueue: Array<() => void> = [];
 let activePublicImageFetches = 0;
@@ -2690,55 +2693,137 @@ function enqueuePublicImageFetch<T>(task: () => Promise<T>): Promise<T> {
   });
 }
 
-export function getCachedPublicProductImages(docId: string): { img: string; img2?: string } | null {
-  if (!docId) return null;
-  return publicImageMemoryCache.get(docId) || null;
+function buildPublicProductImageCandidateIds(
+  docId?: string,
+  fallbackCompanyId?: string,
+  fallbackCode?: string
+): string[] {
+  const candidates = new Set<string>();
+  const cleanDocId = String(docId || '').trim();
+  const cleanCode = String(fallbackCode || '').trim().replace(/\//g, '_');
+
+  if (cleanDocId) {
+    candidates.add(cleanDocId);
+  }
+  if (cleanCode) {
+    const rawSlug = fallbackCompanyId ? normalizeCompanySlug(fallbackCompanyId) : '';
+    const slug = rawSlug && isGyGAlias(rawSlug) ? 'tiendagyg' : rawSlug;
+    if (slug === 'gosen') {
+      candidates.add(cleanCode);
+      candidates.add(`gosen__${cleanCode}`);
+    } else if (slug === 'tiendagyg') {
+      candidates.add(`tiendagyg__${cleanCode}`);
+      candidates.add(`comercial-gyg__${cleanCode}`);
+    } else if (slug) {
+      candidates.add(`${slug}__${cleanCode}`);
+      candidates.add(cleanCode);
+    } else {
+      candidates.add(cleanCode);
+    }
+  }
+  return Array.from(candidates);
+}
+
+export function getCachedPublicProductImages(
+  docId: string,
+  fallbackCompanyId?: string,
+  fallbackCode?: string
+): { img: string; img2?: string } | null {
+  const candidates = buildPublicProductImageCandidateIds(docId, fallbackCompanyId, fallbackCode);
+  for (const key of candidates) {
+    const hit = publicImageMemoryCache.get(key);
+    if (hit && (hit.img || hit.img2)) return hit;
+  }
+  return null;
 }
 
 export function invalidatePublicProductImageCache(docId: string): void {
   const cleanDocId = String(docId || '').trim();
   if (!cleanDocId) return;
   publicImageMemoryCache.delete(cleanDocId);
+  publicImageEmptyCheckedAt.delete(cleanDocId);
+  const codePart = cleanDocId.includes('__')
+    ? cleanDocId.split('__').slice(1).join('__').toLowerCase()
+    : cleanDocId.toLowerCase();
+  if (codePart) {
+    for (const k of Array.from(publicImageMemoryCache.keys())) {
+      if (k.toLowerCase() === codePart || k.toLowerCase().endsWith(`__${codePart}`)) {
+        publicImageMemoryCache.delete(k);
+      }
+    }
+    for (const k of Array.from(publicImageEmptyCheckedAt.keys())) {
+      if (k.toLowerCase() === codePart || k.toLowerCase().endsWith(`__${codePart}`)) {
+        publicImageEmptyCheckedAt.delete(k);
+      }
+    }
+  }
 }
 
 export async function fetchPublicProductImagesByDocId(
-  docId: string
+  docId: string,
+  fallbackCompanyId?: string,
+  fallbackCode?: string
 ): Promise<{ img: string; img2?: string } | null> {
-  const cleanDocId = String(docId || '').trim();
-  if (!cleanDocId) return null;
+  const candidates = buildPublicProductImageCandidateIds(docId, fallbackCompanyId, fallbackCode);
+  if (candidates.length === 0) return null;
 
-  const cached = publicImageMemoryCache.get(cleanDocId);
-  if (cached && (cached.img || cached.img2)) return cached;
+  for (const key of candidates) {
+    const cached = publicImageMemoryCache.get(key);
+    if (cached && (cached.img || cached.img2)) return cached;
+  }
 
-  const existing = publicImageInFlight.get(cleanDocId);
+  const primaryKey = candidates[0];
+  const lastEmptyAt = publicImageEmptyCheckedAt.get(primaryKey) || 0;
+  if (lastEmptyAt > 0 && Date.now() - lastEmptyAt < PUBLIC_IMAGE_EMPTY_RECHECK_MS) {
+    return { img: '', img2: undefined };
+  }
+
+  const existing = publicImageInFlight.get(primaryKey);
   if (existing) return existing;
 
   const promise = enqueuePublicImageFetch(async () => {
-    const url = `${PUBLIC_REST_BASE}/inventory/${encodeURIComponent(
-      cleanDocId
-    )}?mask.fieldPaths=img&mask.fieldPaths=img2&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
     try {
-      const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 10000);
-      if (!res.ok) return null;
-      const json = await res.json();
-      const fields = decodeFirestoreRestFields(json?.fields);
-      const result = {
-        img: typeof fields.img === 'string' ? fields.img : '',
-        img2: typeof fields.img2 === 'string' && fields.img2 ? fields.img2 : undefined,
-      };
-      // Only cache non-empty images so newly uploaded photos are never masked by a stale empty cache entry
-      if (result.img || result.img2) {
-        publicImageMemoryCache.set(cleanDocId, result);
+      for (const candidateId of candidates) {
+        const url = `${PUBLIC_REST_BASE}/inventory/${encodeURIComponent(
+          candidateId
+        )}?mask.fieldPaths=img&mask.fieldPaths=img2&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+        try {
+          const res = await fetchJsonWithTimeout(url, { method: 'GET', cache: 'no-store' }, 10000);
+          if (!res.ok) continue;
+          const json = await res.json();
+          const fields = decodeFirestoreRestFields(json?.fields);
+          const result = {
+            img: typeof fields.img === 'string' ? fields.img.trim() : '',
+            img2: typeof fields.img2 === 'string' && fields.img2.trim() ? fields.img2.trim() : undefined,
+          };
+          if (result.img || result.img2) {
+            for (const k of candidates) {
+              publicImageMemoryCache.set(k, result);
+              publicImageEmptyCheckedAt.delete(k);
+            }
+            return result;
+          }
+          // Document exists and is currently empty in Firestore — no need to keep probing fallback aliases
+          const checkedNow = Date.now();
+          for (const k of candidates) {
+            publicImageEmptyCheckedAt.set(k, checkedNow);
+          }
+          return result;
+        } catch {
+          // Try next candidate doc ID
+        }
       }
-      return result;
-    } catch {
+      const checkedNow = Date.now();
+      for (const k of candidates) {
+        publicImageEmptyCheckedAt.set(k, checkedNow);
+      }
       return null;
     } finally {
-      publicImageInFlight.delete(cleanDocId);
+      publicImageInFlight.delete(primaryKey);
     }
   });
 
-  publicImageInFlight.set(cleanDocId, promise);
+  publicImageInFlight.set(primaryKey, promise);
   return promise;
 }
 

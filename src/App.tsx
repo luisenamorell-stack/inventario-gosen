@@ -247,7 +247,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
-import { SplashScreen } from './components/SplashScreen';
+import { SplashScreen, isHoliday2027SeasonActive } from './components/SplashScreen';
 import { syncDynamicPwaBranding } from './utils/dynamicPwaManifest';
 
 export const App: React.FC = () => {
@@ -600,14 +600,21 @@ export const App: React.FC = () => {
   const [pingLatency, setPingLatency] = useState<number | null>(null);
   const [isPinging, setIsPinging] = useState<boolean>(false);
 
-  // Walking Shoe Splash Screen State on App Open — snappy cold boot with zero lag on warm visits
+  // Startup Splash Screen State (features Christmas & New Year 2027 animation in season)
+  const holidaySplashActive = isHoliday2027SeasonActive();
   const [showSplash, setShowSplash] = useState<boolean>(() => {
-    if (typeof window !== 'undefined' && sessionStorage.getItem('stockmaster_visited')) {
+    const visitKey = isHoliday2027SeasonActive()
+      ? 'stockmaster_splash_2027_shown'
+      : 'stockmaster_visited';
+    if (typeof window !== 'undefined' && sessionStorage.getItem(visitKey)) {
       return false;
     }
     return true;
   });
   const [isSplashExiting, setIsSplashExiting] = useState<boolean>(false);
+  const [splashDurationMs, setSplashDurationMs] = useState<number>(
+    holidaySplashActive ? 3400 : 950
+  );
   const [isSkeletonTransition, setIsSkeletonTransition] = useState<boolean>(() => {
     const cached = getCachedInventory(getActiveCompanyId());
     return !(cached && cached.length > 0);
@@ -634,26 +641,50 @@ export const App: React.FC = () => {
     isSalesLandingMode,
   ]);
 
+  const handleSkipSplash = () => {
+    if (splashTimersRef.current.exit) clearTimeout(splashTimersRef.current.exit);
+    if (splashTimersRef.current.hide) clearTimeout(splashTimersRef.current.hide);
+    setIsSplashExiting(true);
+    splashTimersRef.current.hide = setTimeout(() => {
+      setShowSplash(false);
+      setIsSkeletonTransition(false);
+      setSplashWelcomeUser(null);
+      setSplashWelcomeRole(null);
+    }, 280);
+  };
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('stockmaster_visited', '1');
+      if (isHoliday2027SeasonActive()) {
+        sessionStorage.setItem('stockmaster_splash_2027_shown', '1');
+      }
     }
-    const exitTimer = setTimeout(() => {
+    const totalMs = isHoliday2027SeasonActive() ? 3400 : 950;
+    const exitAtMs = isHoliday2027SeasonActive() ? 2900 : 650;
+    setSplashDurationMs(totalMs);
+
+    splashTimersRef.current.exit = setTimeout(() => {
       setIsSplashExiting(true);
-    }, 650);
-    const hideTimer = setTimeout(() => {
+    }, exitAtMs);
+    splashTimersRef.current.hide = setTimeout(() => {
       setShowSplash(false);
       setIsSkeletonTransition(false);
-    }, 950);
+    }, totalMs);
     return () => {
-      clearTimeout(exitTimer);
-      clearTimeout(hideTimer);
+      if (splashTimersRef.current.exit) clearTimeout(splashTimersRef.current.exit);
+      if (splashTimersRef.current.hide) clearTimeout(splashTimersRef.current.hide);
     };
   }, []);
 
   const triggerBriefSplash = (durationMs = 1150, welcomeSession?: UserSession) => {
     if (splashTimersRef.current.exit) clearTimeout(splashTimersRef.current.exit);
     if (splashTimersRef.current.hide) clearTimeout(splashTimersRef.current.hide);
+
+    const effectiveDuration = isHoliday2027SeasonActive()
+      ? Math.max(durationMs, 1950)
+      : durationMs;
+    setSplashDurationMs(effectiveDuration);
 
     if (welcomeSession) {
       setSplashWelcomeUser(welcomeSession.userName);
@@ -668,14 +699,14 @@ export const App: React.FC = () => {
 
     splashTimersRef.current.exit = setTimeout(() => {
       setIsSplashExiting(true);
-    }, Math.max(300, durationMs - 300));
+    }, Math.max(300, effectiveDuration - 400));
 
     splashTimersRef.current.hide = setTimeout(() => {
       setShowSplash(false);
       setIsSkeletonTransition(false);
       setSplashWelcomeUser(null);
       setSplashWelcomeRole(null);
-    }, durationMs);
+    }, effectiveDuration);
   };
 
   const isInventoryLoading = isConnecting || isSkeletonTransition;
@@ -3932,6 +3963,8 @@ export const App: React.FC = () => {
             storeSettings={storeSettings}
             companyId={activeCompanyId}
             isExiting={isSplashExiting}
+            onSkip={handleSkipSplash}
+            durationMs={splashDurationMs}
           />
         )}
         <Suspense
@@ -3968,6 +4001,16 @@ export const App: React.FC = () => {
   if (isSalesLandingMode) {
     return (
       <div className="fixed inset-0 w-full h-full overflow-y-auto bg-slate-950">
+        {showSplash && (
+          <SplashScreen
+            storeSettings={storeSettings}
+            companyId={activeCompanyId}
+            isSaaSAdmin={false}
+            isExiting={isSplashExiting}
+            onSkip={handleSkipSplash}
+            durationMs={splashDurationMs}
+          />
+        )}
         <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
         <SaaSLandingPage
           saasGlobalConfig={saasGlobalConfig}
@@ -4053,6 +4096,8 @@ export const App: React.FC = () => {
             companyId={activeCompanyId}
             isSaaSAdmin={isSaaSPortalUrl}
             isExiting={isSplashExiting}
+            onSkip={handleSkipSplash}
+            durationMs={splashDurationMs}
           />
         )}
         <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
@@ -4247,6 +4292,8 @@ export const App: React.FC = () => {
             isExiting={isSplashExiting}
             welcomeUser={splashWelcomeUser}
             welcomeRole={splashWelcomeRole}
+            onSkip={handleSkipSplash}
+            durationMs={splashDurationMs}
           />
         )}
         <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
@@ -4439,6 +4486,8 @@ export const App: React.FC = () => {
           isExiting={isSplashExiting}
           welcomeUser={splashWelcomeUser}
           welcomeRole={splashWelcomeRole}
+          onSkip={handleSkipSplash}
+          durationMs={splashDurationMs}
         />
       )}
       {/* Toast notifications */}

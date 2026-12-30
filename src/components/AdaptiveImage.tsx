@@ -77,20 +77,22 @@ export const AdaptiveImage: React.FC<AdaptiveImageProps> = ({
 
   const handleImageError = () => {
     // Self-healing fallback: if a lightweight Hub proxy URL fails (e.g. static deploy without Express),
-    // recover the real image directly from Firestore REST using its docId query param.
+    // recover the real image directly from Firestore REST using its docId / empresa / code params.
     if (!triedFirestoreFallback && currentSrc.startsWith('/api/public/catalog/image')) {
       setTriedFirestoreFallback(true);
       try {
         const parsed = new URL(currentSrc, window.location.origin);
         const docId = parsed.searchParams.get('docId') || '';
-        if (docId) {
-          const cached = getCachedPublicProductImages(docId);
+        const empresa = parsed.searchParams.get('empresa') || parsed.searchParams.get('companyId') || '';
+        const code = parsed.searchParams.get('code') || '';
+        if (docId || code) {
+          const cached = getCachedPublicProductImages(docId, empresa, code);
           if (cached && (cached.img || cached.img2)) {
             if (cached.img) setRecoveredSrc(cached.img);
             if (cached.img2) setRecoveredSecondarySrc(cached.img2);
             return;
           }
-          fetchPublicProductImagesByDocId(docId)
+          fetchPublicProductImagesByDocId(docId, empresa, code)
             .then((res) => {
               if (res && (res.img || res.img2)) {
                 if (res.img) setRecoveredSrc(res.img);

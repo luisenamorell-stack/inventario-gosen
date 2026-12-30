@@ -32,6 +32,103 @@ import {
 import { formatCurrencyL } from '../utils/printPdfService';
 import { getProductColors } from '../utils/productColorUtils';
 import { cleanCategoryName } from '../utils/productSearch';
+import { AdaptiveImage } from './AdaptiveImage';
+import {
+  fetchPublicProductImagesByDocId,
+  getCachedPublicProductImages,
+} from '../firebase/firestoreService';
+
+const CatalogPdfPreviewThumb: React.FC<{
+  product: Product;
+  companyId?: string;
+  initials: string;
+}> = React.memo(({ product, companyId, initials }) => {
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const effectiveCompanyId = product.companyId || companyId;
+  const cached = getCachedPublicProductImages(product.id || '', effectiveCompanyId, product.code);
+  const [resolvedImg, setResolvedImg] = useState<string>(
+    (product.img || '').trim() || cached?.img || ''
+  );
+  const [resolvedImg2, setResolvedImg2] = useState<string | undefined>(
+    (product.img2 || '').trim() || cached?.img2 || undefined
+  );
+
+  useEffect(() => {
+    const p1 = (product.img || '').trim();
+    const p2 = (product.img2 || '').trim() || undefined;
+    if (p1 || p2) {
+      setResolvedImg(p1);
+      setResolvedImg2(p2);
+      return;
+    }
+    const mem = getCachedPublicProductImages(product.id || '', effectiveCompanyId, product.code);
+    if (mem && (mem.img || mem.img2)) {
+      setResolvedImg(mem.img || '');
+      setResolvedImg2(mem.img2);
+      return;
+    }
+    if (!product.id && !product.code) return;
+
+    let cancelled = false;
+    let started = false;
+    const triggerLoad = () => {
+      if (started || cancelled) return;
+      started = true;
+      fetchPublicProductImagesByDocId(product.id || '', effectiveCompanyId, product.code).then(
+        (res) => {
+          if (cancelled || !res) return;
+          if (res.img || res.img2) {
+            setResolvedImg(res.img || '');
+            setResolvedImg2(res.img2);
+          }
+        }
+      );
+    };
+
+    const el = containerRef.current;
+    if (el && typeof IntersectionObserver !== 'undefined') {
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            obs.disconnect();
+            triggerLoad();
+          }
+        },
+        { rootMargin: '200px 0px' }
+      );
+      obs.observe(el);
+      return () => {
+        cancelled = true;
+        obs.disconnect();
+      };
+    }
+
+    triggerLoad();
+    return () => {
+      cancelled = true;
+    };
+  }, [product.id, product.code, effectiveCompanyId, product.img, product.img2]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="aspect-[4/3] bg-slate-50 border-b border-slate-100 flex items-center justify-center p-2.5 overflow-hidden"
+    >
+      <AdaptiveImage
+        src={resolvedImg}
+        secondarySrc={resolvedImg2}
+        alt={product.name}
+        variant="product"
+        compactGalleryControls
+        fallback={
+          <div className="w-12 h-12 rounded-lg bg-slate-200 text-slate-600 font-bold text-sm flex items-center justify-center">
+            {initials || 'AR'}
+          </div>
+        }
+      />
+    </div>
+  );
+});
 
 interface CatalogPdfBuilderModalProps {
   isOpen: boolean;
@@ -1281,20 +1378,11 @@ export const CatalogPdfBuilderModal: React.FC<CatalogPdfBuilderModalProps> = ({
                                   </div>
 
                                   {showImages && (
-                                    <div className="aspect-[4/3] bg-slate-50 border-b border-slate-100 flex items-center justify-center p-2.5 overflow-hidden">
-                                      {p.img ? (
-                                        <img
-                                          src={p.img}
-                                          alt={p.name}
-                                          referrerPolicy="no-referrer"
-                                          className="w-full h-full object-contain"
-                                        />
-                                      ) : (
-                                        <div className="w-12 h-12 rounded-lg bg-slate-200 text-slate-600 font-bold text-sm flex items-center justify-center">
-                                          {initials || 'AR'}
-                                        </div>
-                                      )}
-                                    </div>
+                                    <CatalogPdfPreviewThumb
+                                      product={p}
+                                      companyId={effectiveSettings.companyId}
+                                      initials={initials}
+                                    />
                                   )}
 
                                   <div className="p-3 flex-1 flex flex-col gap-1.5">

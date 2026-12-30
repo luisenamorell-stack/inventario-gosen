@@ -1427,7 +1427,7 @@ const singleImageRestCache = new Map<
   { img: string; img2?: string; cachedAt: number }
 >();
 const SINGLE_IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
-const SINGLE_IMAGE_EMPTY_TTL_MS = 60 * 1000;
+const SINGLE_IMAGE_EMPTY_TTL_MS = 10 * 1000;
 
 function invalidateSingleImageRestCache(slug: string, code: string): void {
   const cleanCode = String(code || '').trim().toLowerCase();
@@ -3526,6 +3526,151 @@ app.get('/api/public/catalog/image', async (req, res) => {
   return res.status(404).end();
 });
 
+const publicCatalogDeltaSyncTimestamps = new Map<string, number>();
+const publicCatalogDeltaSyncInFlight = new Map<string, Promise<void>>();
+
+async function syncRecentInventoryDeltaFromFirestoreRest(targetSlug: string): Promise<void> {
+  const { projectId, firestoreDatabaseId, apiKey: fbKey } = FIREBASE_SERVER_CONFIG;
+  if (!projectId || !firestoreDatabaseId) return;
+
+  const slug = normalizeServerCompanySlug(targetSlug);
+  const now = Date.now();
+  const lastRunAt = publicCatalogDeltaSyncTimestamps.get(slug) || 0;
+  if (lastRunAt > 0 && now - lastRunAt < 10_000) return;
+
+  const existing = publicCatalogDeltaSyncInFlight.get(slug);
+  if (existing) return existing;
+
+  const sinceTs =
+    lastRunAt > 0 ? Math.max(1, lastRunAt - 30_000) : Math.max(1, now - 6 * 60 * 60 * 1000);
+
+  const task = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
+      const keyQs = fbKey ? `?key=${encodeURIComponent(fbKey)}` : '';
+
+      const resp = await fetch(`${base}:runQuery${keyQs}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'inventory' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'updatedAt' },
+                op: 'GREATER_THAN_OR_EQUAL',
+                value: { integerValue: String(Math.floor(sinceTs)) },
+              },
+            },
+            limit: 120,
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!resp.ok) return;
+      const rows: any = await resp.json();
+      if (!Array.isArray(rows)) return;
+
+      const tenant = getTenantStore(slug);
+      const explicitDeleted = new Set(
+        (tenant.explicitDeletedCodes || []).map((c) => String(c || '').trim().toLowerCase())
+      );
+      let changed = false;
+
+      for (const row of rows) {
+        if (!row?.document) continue;
+        const parsed = parseFirestoreRestDoc(row.document);
+        if (!parsed) continue;
+        if (!serverDocBelongsToTenant(parsed.data.companyId, parsed.id, slug)) continue;
+
+        const code = String(
+          parsed.data.code ||
+            (parsed.id.includes('__') ? parsed.id.split('__').slice(1).join('__') : parsed.id)
+        ).trim();
+        const name = String(parsed.data.name || '').trim();
+        if (!code || !name) continue;
+        const codeKey = code.toLowerCase();
+        if (!isSafeRecordKey(codeKey) || explicitDeleted.has(codeKey)) continue;
+
+        const fsEffectiveTs = Math.max(Number(parsed.data.updatedAt) || 0, parsed.updateTimeMs || 0);
+        const fsImg = typeof parsed.data.img === 'string' ? parsed.data.img.trim() : '';
+        const fsImg2 =
+          typeof parsed.data.img2 === 'string' && parsed.data.img2.trim()
+            ? parsed.data.img2.trim()
+            : undefined;
+        const prev = tenant.inventory[codeKey];
+        const prevTs = Number(prev?.updatedAt || 0);
+
+        if (!prev) {
+          tenant.inventory[codeKey] = {
+            ...parsed.data,
+            id: parsed.id,
+            companyId: slug,
+            code,
+            name,
+            category: String(parsed.data.category || 'Otros').trim(),
+            supplier: String(parsed.data.supplier || '').trim(),
+            size: String(parsed.data.size || '').trim(),
+            cost: Number(parsed.data.cost) || 0,
+            price: Number(parsed.data.price) || 0,
+            stock: Number(parsed.data.stock) || 0,
+            img: fsImg,
+            img2: fsImg2,
+            _remoteImageHint: false,
+            updatedAt: fsEffectiveTs || now,
+          };
+          invalidateSingleImageRestCache(slug, code);
+          changed = true;
+        } else if (
+          fsEffectiveTs > prevTs ||
+          (!prev.img && fsImg) ||
+          (!prev.img2 && fsImg2)
+        ) {
+          const nextImg = fsImg || (fsEffectiveTs > prevTs && parsed.data.img === '' ? '' : prev.img || '');
+          const nextImg2 =
+            fsImg2 || (fsEffectiveTs > prevTs && parsed.data.img2 === '' ? undefined : prev.img2);
+          tenant.inventory[codeKey] = {
+            ...prev,
+            ...parsed.data,
+            id: parsed.id,
+            companyId: slug,
+            code,
+            name,
+            category: String(parsed.data.category || prev.category || 'Otros').trim(),
+            price: Number(parsed.data.price ?? prev.price) || 0,
+            stock: Number(parsed.data.stock ?? prev.stock) || 0,
+            img: nextImg,
+            img2: nextImg2,
+            _remoteImageHint: false,
+            updatedAt: Math.max(fsEffectiveTs, prevTs, now),
+          };
+          invalidateSingleImageRestCache(slug, code);
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        tenant.updatedAt = Math.max(tenant.updatedAt || 0, now);
+        schedulePersistSyncDb();
+      }
+      publicCatalogDeltaSyncTimestamps.set(slug, Date.now());
+    } catch {
+      // Non-blocking delta sync fallback
+    } finally {
+      clearTimeout(timer);
+      publicCatalogDeltaSyncInFlight.delete(slug);
+    }
+  })();
+
+  publicCatalogDeltaSyncInFlight.set(slug, task);
+  return task;
+}
+
 app.get('/api/public/catalog', async (req, res) => {
   const slug = normalizeServerCompanySlug(String(req.query.empresa || req.query.companyId || 'gosen'));
   let tenant = getTenantStore(slug);
@@ -3539,8 +3684,14 @@ app.get('/api/public/catalog', async (req, res) => {
       ensureTenantSettingsFromFirestoreRest(slug),
     ]);
     tenant = getTenantStore(slug);
-  } else if (!tenant.settings?.storeLocations && !tenant.settings?.bankAccounts) {
-    await ensureTenantSettingsFromFirestoreRest(slug).catch(() => {});
+  } else {
+    await Promise.allSettled([
+      syncRecentInventoryDeltaFromFirestoreRest(slug),
+      !tenant.settings?.storeLocations && !tenant.settings?.bankAccounts
+        ? ensureTenantSettingsFromFirestoreRest(slug)
+        : Promise.resolve(),
+    ]);
+    tenant = getTenantStore(slug);
   }
 
   const comp = syncDbMemory.companies[slug];
@@ -3604,7 +3755,7 @@ app.get('/api/public/catalog', async (req, res) => {
     };
   });
 
-  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+  res.setHeader('Cache-Control', 'no-cache, max-age=0, must-revalidate');
   return res.json({
     ok: true,
     companyId: slug,

@@ -8,6 +8,7 @@ import {
 } from './printPdfService';
 import { cleanCategoryName } from './productSearch';
 import { getProductColors } from './productColorUtils';
+import { fetchPublicProductImagesByDocId } from '../firebase/firestoreService';
 
 export type CatalogLayoutMode = 'visual-grid' | 'price-list';
 export type CatalogSortMode = 'name-asc' | 'price-asc' | 'price-desc' | 'code-asc';
@@ -379,7 +380,9 @@ export function buildPrintableCatalogHtml(
           const pricing = computeCatalogPricing(p);
           const isFeatured = Boolean(options.featuredIds?.has(p.id));
           const showDisc = options.showDiscountCallout !== false && pricing.hasDiscount;
-          const imgSrc = options.showImages ? safeCatalogImageUrl(p.img) : null;
+          const imgSrc = options.showImages
+            ? safeCatalogImageUrl(p.img) || safeCatalogImageUrl(p.img2)
+            : null;
           const variants = options.showVariants ? buildProductVariantText(p) : '';
           const metaLine = [
             isFeatured ? 'Destacado' : '',
@@ -531,13 +534,14 @@ interface LoadedPdfImage {
   height: number;
 }
 
-const catalogImageCache = new Map<string, LoadedPdfImage | null>();
+const catalogImageCache = new Map<string, LoadedPdfImage>();
 
 function loadProductImageForPdf(rawUrl?: string, timeoutMs = 2600): Promise<LoadedPdfImage | null> {
   const safeUrl = safeCatalogImageUrl(rawUrl);
   if (!safeUrl) return Promise.resolve(null);
-  if (catalogImageCache.has(safeUrl)) {
-    return Promise.resolve(catalogImageCache.get(safeUrl) || null);
+  const cached = catalogImageCache.get(safeUrl);
+  if (cached) {
+    return Promise.resolve(cached);
   }
 
   return new Promise((resolve) => {
@@ -545,7 +549,9 @@ function loadProductImageForPdf(rawUrl?: string, timeoutMs = 2600): Promise<Load
     const finish = (val: LoadedPdfImage | null) => {
       if (settled) return;
       settled = true;
-      catalogImageCache.set(safeUrl, val);
+      if (val) {
+        catalogImageCache.set(safeUrl, val);
+      }
       resolve(val);
     };
 
@@ -596,16 +602,27 @@ function loadProductImageForPdf(rawUrl?: string, timeoutMs = 2600): Promise<Load
   });
 }
 
+function getPdfProductImageKey(p: Product): string {
+  return String(p.id || p.code || '').trim();
+}
+
 async function preloadProductImagesBatch(
   products: Product[],
+  companyId?: string,
   onProgress?: (loaded: number, total: number) => void
 ): Promise<Map<string, LoadedPdfImage | null>> {
   const result = new Map<string, LoadedPdfImage | null>();
-  const uniqueUrls = Array.from(
-    new Set(products.map((p) => safeCatalogImageUrl(p.img)).filter((u): u is string => Boolean(u)))
-  );
+  const uniqueProducts: Product[] = [];
+  const seenKeys = new Set<string>();
 
-  if (uniqueUrls.length === 0) {
+  for (const p of products) {
+    const key = getPdfProductImageKey(p);
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    uniqueProducts.push(p);
+  }
+
+  if (uniqueProducts.length === 0) {
     onProgress?.(1, 1);
     return result;
   }
@@ -615,17 +632,35 @@ async function preloadProductImagesBatch(
   let cursor = 0;
 
   const worker = async () => {
-    while (cursor < uniqueUrls.length) {
+    while (cursor < uniqueProducts.length) {
       const idx = cursor++;
-      const url = uniqueUrls[idx];
-      const loaded = await loadProductImageForPdf(url);
-      result.set(url, loaded);
+      const prod = uniqueProducts[idx];
+      const key = getPdfProductImageKey(prod);
+      const directUrl = safeCatalogImageUrl(prod.img) || safeCatalogImageUrl(prod.img2);
+      let loaded = directUrl ? await loadProductImageForPdf(directUrl) : null;
+
+      // Recover real image from Firestore REST if local image was stripped or Hub proxy URL failed on static deploy
+      if (!loaded && (prod.id || prod.code)) {
+        const fetched = await fetchPublicProductImagesByDocId(
+          prod.id || '',
+          prod.companyId || companyId,
+          prod.code
+        ).catch(() => null);
+        const recoveredUrl = safeCatalogImageUrl(fetched?.img) || safeCatalogImageUrl(fetched?.img2);
+        if (recoveredUrl && recoveredUrl !== directUrl) {
+          loaded = await loadProductImageForPdf(recoveredUrl);
+        }
+      }
+
+      result.set(key, loaded);
       completed += 1;
-      onProgress?.(completed, uniqueUrls.length);
+      onProgress?.(completed, uniqueProducts.length);
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, uniqueUrls.length) }, () => worker()));
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, uniqueProducts.length) }, () => worker())
+  );
   return result;
 }
 
@@ -646,10 +681,14 @@ export async function downloadProductCatalogPdf(
 
   if (options.layout === 'visual-grid' && options.showImages) {
     onProgress?.('Preparando fotografías de artículos...', 12);
-    imageMap = await preloadProductImagesBatch(allProducts, (loaded, total) => {
-      const pct = Math.min(82, 12 + Math.round((loaded / Math.max(1, total)) * 70));
-      onProgress?.(`Preparando fotografías (${loaded}/${total})...`, pct);
-    });
+    imageMap = await preloadProductImagesBatch(
+      allProducts,
+      storeSettings?.companyId,
+      (loaded, total) => {
+        const pct = Math.min(82, 12 + Math.round((loaded / Math.max(1, total)) * 70));
+        onProgress?.(`Preparando fotografías (${loaded}/${total})...`, pct);
+      }
+    );
   }
 
   onProgress?.('Maquetando páginas del catálogo PDF...', 88);
@@ -952,8 +991,7 @@ export async function downloadProductCatalogPdf(
             doc.setDrawColor(241, 245, 249);
             doc.line(cx, cy + imgBoxH, cx + cardW, cy + imgBoxH);
 
-            const safeUrl = safeCatalogImageUrl(p.img);
-            const loadedImg = safeUrl ? imageMap.get(safeUrl) : null;
+            const loadedImg = imageMap.get(getPdfProductImageKey(p)) || null;
 
             if (loadedImg) {
               const pad = 2.2;

@@ -57,54 +57,65 @@ function normalizeCatalogSearchText(raw: string): string {
 
 interface LazyCatalogProductImageProps {
   product: Product;
+  companyId?: string;
   displayStoreName: string;
   accentColor: string;
   lazyLoadImages: boolean;
 }
 
 const LazyCatalogProductImage: React.FC<LazyCatalogProductImageProps> = React.memo(
-  ({ product, displayStoreName, accentColor, lazyLoadImages }) => {
+  ({ product, companyId, displayStoreName, accentColor, lazyLoadImages }) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
-    const cached = product.id ? getCachedPublicProductImages(product.id) : null;
-    const [resolvedImg, setResolvedImg] = useState<string>(product.img || cached?.img || '');
-    const [resolvedImg2, setResolvedImg2] = useState<string | undefined>(
-      product.img2 || cached?.img2
-    );
+    const effectiveCompanyId = product.companyId || companyId;
+    const cached = getCachedPublicProductImages(product.id || '', effectiveCompanyId, product.code);
+    const initialPrimary = (product.img || '').trim() || cached?.img || '';
+    const initialSecondary = (product.img2 || '').trim() || cached?.img2 || undefined;
+    const [resolvedImg, setResolvedImg] = useState<string>(initialPrimary);
+    const [resolvedImg2, setResolvedImg2] = useState<string | undefined>(initialSecondary);
     const [isLoadingImg, setIsLoadingImg] = useState<boolean>(
-      Boolean(lazyLoadImages && !product.img && !cached && product.id)
+      Boolean(lazyLoadImages && !initialPrimary && !initialSecondary && (product.id || product.code))
     );
 
     useEffect(() => {
-      if (product.img) {
-        setResolvedImg(product.img);
-        setResolvedImg2(product.img2);
+      const propImg = (product.img || '').trim();
+      const propImg2 = (product.img2 || '').trim() || undefined;
+      if (propImg || propImg2) {
+        setResolvedImg(propImg);
+        setResolvedImg2(propImg2);
         setIsLoadingImg(false);
         return;
       }
-      const mem = product.id ? getCachedPublicProductImages(product.id) : null;
-      if (mem) {
-        setResolvedImg(mem.img);
+      const mem = getCachedPublicProductImages(product.id || '', effectiveCompanyId, product.code);
+      if (mem && (mem.img || mem.img2)) {
+        setResolvedImg(mem.img || '');
         setResolvedImg2(mem.img2);
         setIsLoadingImg(false);
         return;
       }
-      if (!lazyLoadImages || !product.id) {
+      if (!product.id && !product.code) {
+        setResolvedImg('');
+        setResolvedImg2(undefined);
         setIsLoadingImg(false);
         return;
       }
 
+      // Always allow lightweight on-demand Firestore REST recovery when a product has no image in local/hub state
+      // (fixes Admin Preview when localStorage strips >1.2MB base64 images & freshly uploaded photos not yet in Hub cache)
       let cancelled = false;
       let started = false;
       const triggerLoad = () => {
-        if (started || cancelled || !product.id) return;
+        if (started || cancelled) return;
         started = true;
-        setIsLoadingImg(true);
-        fetchPublicProductImagesByDocId(product.id)
+        if (lazyLoadImages) setIsLoadingImg(true);
+        fetchPublicProductImagesByDocId(product.id || '', effectiveCompanyId, product.code)
           .then((res) => {
             if (cancelled) return;
-            if (res) {
+            if (res && (res.img || res.img2)) {
               setResolvedImg(res.img || '');
               setResolvedImg2(res.img2);
+            } else {
+              setResolvedImg('');
+              setResolvedImg2(undefined);
             }
           })
           .finally(() => {
@@ -134,11 +145,11 @@ const LazyCatalogProductImage: React.FC<LazyCatalogProductImageProps> = React.me
       return () => {
         cancelled = true;
       };
-    }, [product.id, product.img, product.img2, lazyLoadImages]);
+    }, [product.id, product.code, effectiveCompanyId, product.img, product.img2, lazyLoadImages]);
 
     return (
       <div ref={containerRef} className="w-full h-full flex items-center justify-center">
-        {isLoadingImg && !resolvedImg ? (
+        {isLoadingImg && !resolvedImg && !resolvedImg2 ? (
           <div className="w-full h-full bg-stone-200/70 animate-pulse flex items-center justify-center">
             <ShoppingBag className="w-7 h-7 text-stone-300 stroke-1" />
           </div>
@@ -1008,6 +1019,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                   <div className="aspect-[1/1.05] w-full rounded-[16px] bg-stone-100 overflow-hidden relative mb-2.5 flex items-center justify-center">
                     <LazyCatalogProductImage
                       product={product}
+                      companyId={storeSettings.companyId}
                       displayStoreName={displayStoreName}
                       accentColor={palette.accentColor}
                       lazyLoadImages={lazyLoadImages}
