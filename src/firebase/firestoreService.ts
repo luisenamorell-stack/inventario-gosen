@@ -8633,16 +8633,38 @@ export function setCachedSaaSGlobalConfig(config: SaaSGlobalConfig): void {
 
 function sanitizeSaaSGlobalDoc(data: Record<string, any>): SaaSGlobalConfig {
   const announcements: SaaSAnnouncement[] = Array.isArray(data.announcements)
-    ? data.announcements.map((a: any) => ({
-        id: String(a.id || `ann_${Date.now()}`),
-        title: String(a.title || 'Comunicado del Administrador'),
-        message: String(a.message || ''),
-        type: ['info', 'warning', 'update', 'promo'].includes(a.type) ? a.type : 'info',
-        targetCompanySlug: String(a.targetCompanySlug || 'all'),
-        isActive: a.isActive !== false,
-        createdAt: Number(a.createdAt) || Date.now(),
-        author: a.author ? String(a.author) : 'Administrador MIAPPHN',
-      }))
+    ? data.announcements.map((a: any) => {
+        const displayMode = a.displayMode === 'animated-modal' ? 'animated-modal' : 'banner';
+        const accentTheme = ['emerald', 'violet', 'indigo', 'amber'].includes(a.accentTheme)
+          ? a.accentTheme
+          : 'emerald';
+        const features = Array.isArray(a.features)
+          ? a.features
+              .slice(0, 6)
+              .map((f: any) => ({
+                emoji: f?.emoji ? String(f.emoji).slice(0, 8) : undefined,
+                title: String(f?.title || '').trim().slice(0, 90),
+                description: f?.description ? String(f.description).trim().slice(0, 220) : undefined,
+              }))
+              .filter((f: { title: string }) => f.title.length > 0)
+          : undefined;
+
+        return {
+          id: String(a.id || `ann_${Date.now()}`),
+          title: String(a.title || 'Comunicado del Administrador'),
+          message: String(a.message || ''),
+          type: ['info', 'warning', 'update', 'promo'].includes(a.type) ? a.type : 'info',
+          targetCompanySlug: String(a.targetCompanySlug || 'all'),
+          isActive: a.isActive !== false,
+          createdAt: Number(a.createdAt) || Date.now(),
+          author: a.author ? String(a.author) : 'Administrador MIAPPHN',
+          displayMode,
+          versionLabel: a.versionLabel ? String(a.versionLabel).trim().slice(0, 48) : undefined,
+          ctaLabel: a.ctaLabel ? String(a.ctaLabel).trim().slice(0, 48) : undefined,
+          accentTheme,
+          features: features && features.length > 0 ? features : undefined,
+        };
+      })
     : [];
 
   const bankAccounts: SaaSBankAccount[] = Array.isArray(data.bankAccounts)

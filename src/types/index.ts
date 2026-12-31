@@ -194,6 +194,15 @@ export interface SubscriptionPaymentRecord {
   notes?: string;
 }
 
+export type SaaSAnnouncementDisplayMode = 'banner' | 'animated-modal';
+export type SaaSAnnouncementAccentTheme = 'emerald' | 'violet' | 'indigo' | 'amber';
+
+export interface SaaSAnnouncementFeatureItem {
+  emoji?: string;
+  title: string;
+  description?: string;
+}
+
 export interface SaaSAnnouncement {
   id: string;
   title: string;
@@ -203,6 +212,11 @@ export interface SaaSAnnouncement {
   isActive: boolean;
   createdAt: number;
   author?: string;
+  displayMode?: SaaSAnnouncementDisplayMode;
+  versionLabel?: string;
+  ctaLabel?: string;
+  accentTheme?: SaaSAnnouncementAccentTheme;
+  features?: SaaSAnnouncementFeatureItem[];
 }
 
 export interface SaaSBankAccount {

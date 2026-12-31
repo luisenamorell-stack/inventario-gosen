@@ -248,6 +248,7 @@ import {
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { SplashScreen, isHoliday2027SeasonActive } from './components/SplashScreen';
+import { WhatsNewModal } from './components/WhatsNewModal';
 import { syncDynamicPwaBranding } from './utils/dynamicPwaManifest';
 
 export const App: React.FC = () => {
@@ -268,6 +269,7 @@ export const App: React.FC = () => {
       return [];
     }
   });
+  const [sessionSnoozedAnnouncements, setSessionSnoozedAnnouncements] = useState<string[]>([]);
   const [expiryBannerDismissedToday, setExpiryBannerDismissedToday] = useState<boolean>(false);
 
   // Public Customer Catalog Mode Detection (?catalogo=1 or /catalogo/<slug>)
@@ -4384,6 +4386,17 @@ export const App: React.FC = () => {
         normalizeCompanySlug(ann.targetCompanySlug) === normalizeCompanySlug(activeCompanyId)) &&
       !dismissedAnnouncements.includes(ann.id)
   );
+  const visibleBannerAnnouncements = visibleAnnouncements.filter(
+    (ann) => ann.displayMode !== 'animated-modal'
+  );
+  const activeAnimatedAnnouncement =
+    !isSuperAdminSession && !showSplash
+      ? visibleAnnouncements.find(
+          (ann) =>
+            ann.displayMode === 'animated-modal' &&
+            !sessionSnoozedAnnouncements.includes(ann.id)
+        ) || null
+      : null;
 
   const isCurrentUserRouteCollector = isCollaboratorRouteCollector(
     userSession,
@@ -4612,7 +4625,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Global / Targeted SaaS Admin Announcement Banner */}
-        {visibleAnnouncements.map((ann) => (
+        {visibleBannerAnnouncements.map((ann) => (
           <div
             key={ann.id}
             className={`px-3 sm:px-4 py-2 flex items-center justify-between gap-2 border-b shrink-0 z-35 text-xs ${
@@ -4639,6 +4652,22 @@ export const App: React.FC = () => {
             </button>
           </div>
         ))}
+
+        {/* Animated "What's New" SaaS Broadcast Modal for Clients */}
+        {activeAnimatedAnnouncement && (
+          <WhatsNewModal
+            announcement={activeAnimatedAnnouncement}
+            brandName={saasGlobalConfig.saasBrandName || 'MIAPPHN'}
+            onDismiss={() => handleDismissAnnouncement(activeAnimatedAnnouncement.id)}
+            onRemindLater={() =>
+              setSessionSnoozedAnnouncements((prev) =>
+                prev.includes(activeAnimatedAnnouncement.id)
+                  ? prev
+                  : [...prev, activeAnimatedAnnouncement.id]
+              )
+            }
+          />
+        )}
 
         {/* Top Header - Compact & Responsive Mobile Layout */}
         <header className="w-full max-w-full overflow-hidden bg-white text-slate-800 px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between border-b border-slate-200/80 shadow-xs shrink-0 gap-2 z-30">

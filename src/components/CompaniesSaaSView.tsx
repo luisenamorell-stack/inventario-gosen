@@ -6,6 +6,9 @@ import {
   resolveCompanyAllowedModules,
   SubscriptionPaymentRecord,
   SaaSAnnouncement,
+  SaaSAnnouncementAccentTheme,
+  SaaSAnnouncementDisplayMode,
+  SaaSAnnouncementFeatureItem,
   SaaSBankAccount,
   TenantUsageMetrics,
   SaaSGlobalConfig,
@@ -95,6 +98,7 @@ import { SecurityAuditPanel } from './SecurityAuditPanel';
 import { SaaSContractModal } from './SaaSContractModal';
 import { ClientAppKeysDossierModal } from './ClientAppKeysDossierModal';
 import { MiAppHNBannerLogo, MiAppHNCashRegisterIcon } from './MiAppHNLogo';
+import { WhatsNewModal } from './WhatsNewModal';
 
 export const SAAS_MODULE_OPTIONS: {
   id: ActiveTab;
@@ -739,8 +743,14 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
   const [showAnnouncementsModal, setShowAnnouncementsModal] = useState<boolean>(false);
   const [annTitle, setAnnTitle] = useState<string>('');
   const [annMessage, setAnnMessage] = useState<string>('');
-  const [annType, setAnnType] = useState<'info' | 'warning' | 'update' | 'promo'>('info');
+  const [annType, setAnnType] = useState<'info' | 'warning' | 'update' | 'promo'>('update');
   const [annTarget, setAnnTarget] = useState<string>('all');
+  const [annDisplayMode, setAnnDisplayMode] = useState<SaaSAnnouncementDisplayMode>('animated-modal');
+  const [annVersionLabel, setAnnVersionLabel] = useState<string>('Actualización · Novedades');
+  const [annCtaLabel, setAnnCtaLabel] = useState<string>('¡Genial, empezar!');
+  const [annAccentTheme, setAnnAccentTheme] = useState<SaaSAnnouncementAccentTheme>('emerald');
+  const [annFeatures, setAnnFeatures] = useState<SaaSAnnouncementFeatureItem[]>([]);
+  const [previewAnnouncement, setPreviewAnnouncement] = useState<SaaSAnnouncement | null>(null);
   const [isSavingAnnouncement, setIsSavingAnnouncement] = useState<boolean>(false);
 
   const baseUrl = getOfficialAppBaseUrl(saasGlobalConfig?.customDomain);
@@ -1413,6 +1423,89 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
   };
 
   // Global / Targeted Announcements Handlers
+  const handleLoadRecentFeaturesPreset = () => {
+    setAnnDisplayMode('animated-modal');
+    setAnnType('update');
+    setAnnAccentTheme('violet');
+    setAnnVersionLabel('Nuevas funciones disponibles');
+    setAnnTitle('¡Tu sistema acaba de mejorar!');
+    setAnnMessage('Activamos nuevas herramientas para que vendas más rápido, tengas mejor control y atiendas mejor a tus clientes.');
+    setAnnCtaLabel('¡Genial, explorar!');
+    setAnnFeatures([
+      {
+        emoji: '📋',
+        title: 'Sistema de Apartados con contrato legal',
+        description: 'Planes semanales, quincenales o mensuales con abonos, tickets y contrato con firmas digitales.',
+      },
+      {
+        emoji: '📈',
+        title: 'Top Más Vendidos y Artículos Estancados',
+        description: 'Descubre al instante qué productos se mueven más y cuáles necesitan promoción.',
+      },
+      {
+        emoji: '🛡️',
+        title: 'Garantía por artículo al facturar',
+        description: 'Elige exactamente qué productos llevan garantía en cada venta.',
+      },
+      {
+        emoji: '✨',
+        title: 'Ventas más limpia con Más funciones',
+        description: 'Una barra superior más simple y adaptable en computadora y celular.',
+      },
+    ]);
+  };
+
+  const handleAddAnnFeature = () => {
+    if (annFeatures.length >= 6) {
+      showToast('Máximo 6 funciones destacadas por anuncio.', 'warning');
+      return;
+    }
+    setAnnFeatures((prev) => [...prev, { emoji: '🚀', title: '', description: '' }]);
+  };
+
+  const handleUpdateAnnFeature = (
+    idx: number,
+    field: keyof SaaSAnnouncementFeatureItem,
+    val: string
+  ) => {
+    setAnnFeatures((prev) => prev.map((it, i) => (i === idx ? { ...it, [field]: val } : it)));
+  };
+
+  const handleRemoveAnnFeature = (idx: number) => {
+    setAnnFeatures((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const buildDraftAnnouncement = (): SaaSAnnouncement => {
+    const cleanFeatures = annFeatures
+      .map((f) => ({
+        emoji: f.emoji?.trim() || '✨',
+        title: f.title.trim(),
+        description: f.description?.trim() || undefined,
+      }))
+      .filter((f) => f.title.length > 0);
+
+    return {
+      id: `ann_${Date.now()}`,
+      title: annTitle.trim() || '¡Nuevas funciones disponibles!',
+      message:
+        annMessage.trim() ||
+        'Descubre las nuevas mejoras activadas en tu sistema para agilizar tu trabajo diario.',
+      type: annType,
+      targetCompanySlug: annTarget,
+      isActive: true,
+      createdAt: Date.now(),
+      author: 'Administrador SaaS',
+      displayMode: annDisplayMode,
+      versionLabel: annDisplayMode === 'animated-modal' ? annVersionLabel.trim() || undefined : undefined,
+      ctaLabel: annDisplayMode === 'animated-modal' ? annCtaLabel.trim() || undefined : undefined,
+      accentTheme: annDisplayMode === 'animated-modal' ? annAccentTheme : undefined,
+      features:
+        annDisplayMode === 'animated-modal' && cleanFeatures.length > 0
+          ? cleanFeatures
+          : undefined,
+    };
+  };
+
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onSaveSaaSGlobalConfig) return;
@@ -1422,18 +1515,10 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
     }
     setIsSavingAnnouncement(true);
     try {
-      const newAnn: SaaSAnnouncement = {
-        id: `ann_${Date.now()}`,
-        title: annTitle.trim(),
-        message: annMessage.trim(),
-        type: annType,
-        targetCompanySlug: annTarget,
-        isActive: true,
-        createdAt: Date.now(),
-        author: 'Administrador SaaS',
-      };
+      const newAnn = buildDraftAnnouncement();
       const currentList = saasGlobalConfig?.announcements || [];
       await onSaveSaaSGlobalConfig({
+        ...(saasGlobalConfig || {}),
         saasAdminPhone: saasGlobalConfig?.saasAdminPhone || '',
         saasBrandName: saasGlobalConfig?.saasBrandName || 'Administración SaaS',
         expiryWarningDays: saasGlobalConfig?.expiryWarningDays || 5,
@@ -1445,9 +1530,14 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
       });
       setAnnTitle('');
       setAnnMessage('');
+      setAnnFeatures([]);
       showToast(
-        annTarget === 'all'
-          ? '📢 Comunicado enviado a TODAS las tiendas activas en tiempo real'
+        newAnn.displayMode === 'animated-modal'
+          ? annTarget === 'all'
+            ? '🚀 Anuncio animado enviado a TODAS las tiendas activas'
+            : `🚀 Anuncio animado enviado a la tienda "${annTarget}"`
+          : annTarget === 'all'
+          ? '📢 Comunicado enviado a TODAS las tiendas activas'
           : `📢 Comunicado enviado a la tienda "${annTarget}"`,
         'success'
       );
@@ -4406,11 +4496,73 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
             <div className="p-5 space-y-5 max-h-[80vh] overflow-y-auto">
               <form
                 onSubmit={handleCreateAnnouncement}
-                className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3"
+                className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5"
               >
-                <div className="text-xs font-black uppercase tracking-wide text-amber-950 flex items-center gap-1.5">
-                  <Send className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Publicar Nuevo Comunicado</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-black uppercase tracking-wide text-slate-900 flex items-center gap-1.5">
+                    <Send className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Publicar Nuevo Comunicado</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLoadRecentFeaturesPreset}
+                    className="px-2.5 py-1 rounded-lg bg-violet-100 hover:bg-violet-200 text-violet-900 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Cargar novedades recientes</span>
+                  </button>
+                </div>
+
+                {/* Delivery Mode Toggle */}
+                <div>
+                  <label className="block text-[11px] font-extrabold uppercase text-slate-700 mb-1.5">
+                    Formato de envío
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAnnDisplayMode('animated-modal')}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2.5 ${
+                        annDisplayMode === 'animated-modal'
+                          ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <span className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                        <Sparkles className="w-4 h-4" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-black text-slate-900">
+                          Animación de Novedades
+                        </span>
+                        <span className="block text-[10px] text-slate-500 leading-snug">
+                          Ventana animada con confeti y lista de funciones
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setAnnDisplayMode('banner')}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2.5 ${
+                        annDisplayMode === 'banner'
+                          ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <span className="w-8 h-8 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0">
+                        <Megaphone className="w-4 h-4" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-black text-slate-900">
+                          Banner superior
+                        </span>
+                        <span className="block text-[10px] text-slate-500 leading-snug">
+                          Cinta discreta en la parte superior del sistema
+                        </span>
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -4441,8 +4593,8 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                       onChange={(e) => setAnnType(e.target.value as any)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
                     >
-                      <option value="info">ℹ️ Comunicado Informativo</option>
                       <option value="update">🚀 Nueva Actualización / Función</option>
+                      <option value="info">ℹ️ Comunicado Informativo</option>
                       <option value="warning">⚠️ Aviso Importante / Mantenimiento</option>
                       <option value="promo">🎁 Promoción de Plan SaaS</option>
                     </select>
@@ -4458,7 +4610,7 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                     required
                     value={annTitle}
                     onChange={(e) => setAnnTitle(e.target.value)}
-                    placeholder="Ej. ¡Nueva actualización disponible en tu Punto de Venta!"
+                    placeholder="Ej. ¡Nuevas funciones disponibles en tu Punto de Venta!"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
                   />
                 </div>
@@ -4468,7 +4620,7 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                     Mensaje para la(s) Tienda(s) *
                   </label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     required
                     value={annMessage}
                     onChange={(e) => setAnnMessage(e.target.value)}
@@ -4477,14 +4629,166 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                   />
                 </div>
 
-                <div className="flex justify-end">
+                {/* Extra options only when Animated Modal mode is selected */}
+                {annDisplayMode === 'animated-modal' && (
+                  <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">
+                          Etiqueta superior
+                        </label>
+                        <input
+                          type="text"
+                          value={annVersionLabel}
+                          onChange={(e) => setAnnVersionLabel(e.target.value)}
+                          placeholder="Ej. v2.5 · Novedades"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">
+                          Texto del botón
+                        </label>
+                        <input
+                          type="text"
+                          value={annCtaLabel}
+                          onChange={(e) => setAnnCtaLabel(e.target.value)}
+                          placeholder="¡Genial, empezar!"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">
+                          Color de la animación
+                        </label>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          {(
+                            [
+                              { id: 'emerald', bg: 'bg-emerald-500', label: 'Esmeralda' },
+                              { id: 'violet', bg: 'bg-violet-500', label: 'Violeta' },
+                              { id: 'indigo', bg: 'bg-indigo-500', label: 'Índigo' },
+                              { id: 'amber', bg: 'bg-amber-500', label: 'Dorado' },
+                            ] as const
+                          ).map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => setAnnAccentTheme(t.id)}
+                              title={t.label}
+                              className={`w-7 h-7 rounded-full ${t.bg} cursor-pointer transition-transform ${
+                                annAccentTheme === t.id
+                                  ? 'ring-2 ring-offset-2 ring-slate-900 scale-110'
+                                  : 'opacity-70 hover:opacity-100'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Feature Highlights List */}
+                    <div className="space-y-2 pt-1 border-t border-slate-100">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold uppercase text-slate-600">
+                          Funciones destacadas ({annFeatures.length}/6)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleAddAnnFeature}
+                          disabled={annFeatures.length >= 6}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Agregar función</span>
+                        </button>
+                      </div>
+
+                      {annFeatures.length === 0 ? (
+                        <p className="text-[11px] text-slate-400">
+                          Opcional: agrega tarjetas animadas para destacar cada nueva función, o pulsa <strong>Cargar novedades recientes</strong> arriba.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {annFeatures.map((feat, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2"
+                            >
+                              <input
+                                type="text"
+                                value={feat.emoji || ''}
+                                onChange={(e) => handleUpdateAnnFeature(idx, 'emoji', e.target.value)}
+                                maxLength={4}
+                                placeholder="🚀"
+                                className="w-10 px-1 py-1.5 rounded-lg border border-slate-300 bg-white text-center text-sm shrink-0"
+                                title="Emoji o icono"
+                              />
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <input
+                                  type="text"
+                                  value={feat.title}
+                                  onChange={(e) => handleUpdateAnnFeature(idx, 'title', e.target.value)}
+                                  placeholder="Título de la nueva función..."
+                                  className="w-full px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                                />
+                                <input
+                                  type="text"
+                                  value={feat.description || ''}
+                                  onChange={(e) =>
+                                    handleUpdateAnnFeature(idx, 'description', e.target.value)
+                                  }
+                                  placeholder="Descripción corta (opcional)..."
+                                  className="w-full px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-700"
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveAnnFeature(idx)}
+                                className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer shrink-0"
+                                title="Quitar función"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  {annDisplayMode === 'animated-modal' && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewAnnouncement(buildDraftAnnouncement())}
+                      className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-bold text-xs cursor-pointer inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Vista previa animada</span>
+                    </button>
+                  )}
                   <button
                     type="submit"
                     disabled={isSavingAnnouncement}
-                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs shadow-sm transition-all cursor-pointer inline-flex items-center gap-1.5"
+                    className={`px-4 py-2 rounded-xl text-white font-extrabold text-xs shadow-sm transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                      annDisplayMode === 'animated-modal'
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-amber-600 hover:bg-amber-700'
+                    }`}
                   >
-                    <Megaphone className="w-3.5 h-3.5" />
-                    <span>{isSavingAnnouncement ? 'Publicando...' : 'Enviar Comunicado Ahora'}</span>
+                    {annDisplayMode === 'animated-modal' ? (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    ) : (
+                      <Megaphone className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {isSavingAnnouncement
+                        ? 'Publicando...'
+                        : annDisplayMode === 'animated-modal'
+                        ? 'Enviar Animación a Clientes'
+                        : 'Enviar Comunicado Ahora'}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -4506,12 +4810,14 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                         key={ann.id}
                         className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
                           ann.isActive
-                            ? 'bg-white border-amber-300 shadow-2xs'
+                            ? ann.displayMode === 'animated-modal'
+                              ? 'bg-white border-emerald-300 shadow-2xs'
+                              : 'bg-white border-amber-300 shadow-2xs'
                             : 'bg-slate-50 border-slate-200 opacity-60'
                         }`}
                       >
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
                                 ann.isActive
@@ -4521,6 +4827,12 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                             >
                               {ann.isActive ? 'Visible en Tiendas' : 'Oculto'}
                             </span>
+                            {ann.displayMode === 'animated-modal' && (
+                              <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-900 font-black text-[10px] inline-flex items-center gap-1">
+                                <Sparkles className="w-2.5 h-2.5" />
+                                Animado
+                              </span>
+                            )}
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">
                               {ann.targetCompanySlug === 'all'
                                 ? '🌎 Todas las tiendas'
@@ -4529,9 +4841,25 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                             <span className="font-black text-slate-900">{ann.title}</span>
                           </div>
                           <p className="text-slate-600 leading-relaxed">{ann.message}</p>
+                          {ann.features && ann.features.length > 0 && (
+                            <p className="text-[11px] font-semibold text-slate-500">
+                              Incluye {ann.features.length} función(es) destacada(s)
+                            </p>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                          {ann.displayMode === 'animated-modal' && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewAnnouncement(ann)}
+                              className="px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 font-bold text-[11px] cursor-pointer inline-flex items-center gap-1"
+                              title="Ver animación"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Ver</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleToggleAnnouncementActive(ann.id)}
@@ -4556,6 +4884,16 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Live Preview of Animated "What's New" Announcement */}
+      {previewAnnouncement && (
+        <WhatsNewModal
+          announcement={previewAnnouncement}
+          brandName={saasGlobalConfig?.saasBrandName || 'MIAPPHN'}
+          isPreview
+          onDismiss={() => setPreviewAnnouncement(null)}
+        />
       )}
 
       {/* Delete Confirmation Modal */}
