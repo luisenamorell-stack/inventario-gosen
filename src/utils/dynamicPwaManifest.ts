@@ -277,8 +277,11 @@ export async function syncDynamicPwaBranding(
 
   if (typeof document !== 'undefined') {
     const pageTitle = options?.isSalesLandingMode
-      ? 'MIAPPHN | Sistema POS, Inventario y Multi-Bodegas en la Nube'
+      ? 'MIAPPHN – Sistema POS, Inventario y Catálogo en Línea'
       : `MIAPPHN — ${storeName} | ${tagline}`;
+    const pageDescription = options?.isSalesLandingMode
+      ? 'MIAPPHN es la plataforma integral de punto de venta (POS), control de inventario, facturación, apartados y catálogo en línea para comercios en Honduras.'
+      : `${storeName} gestionado con MIAPPHN — ${tagline}.`;
     document.title = pageTitle;
 
     const setMetaContent = (selector: string, content: string) => {
@@ -288,7 +291,12 @@ export async function syncDynamicPwaBranding(
 
     setMetaContent('meta[name="application-name"]', 'MIAPPHN');
     setMetaContent('meta[name="apple-mobile-web-app-title"]', 'MIAPPHN');
+    setMetaContent('meta[name="description"]', pageDescription);
+    setMetaContent('meta[property="og:site_name"]', 'MIAPPHN');
     setMetaContent('meta[property="og:title"]', pageTitle);
+    setMetaContent('meta[property="og:description"]', pageDescription);
+    setMetaContent('meta[name="twitter:title"]', pageTitle);
+    setMetaContent('meta[name="twitter:description"]', pageDescription);
 
     // Update Favicons to official MIAPPHN icon
     const iconLinks = document.querySelectorAll<HTMLLinkElement>(
