@@ -20,13 +20,15 @@ import {
   Percent,
   Wallet,
   Receipt,
-  Users
+  Users,
+  Trophy
 } from 'lucide-react';
 import Chart from 'chart.js/auto';
 import {
   DashboardStatCardsSkeleton,
   DashboardLowStockSkeleton,
 } from './SkeletonLoaders';
+import { ProductRotationPanel } from './ProductRotationPanel';
 
 interface DashboardViewProps {
   inventory: Product[];
@@ -34,6 +36,7 @@ interface DashboardViewProps {
   sales?: SaleRecord[];
   expenses?: StoreExpenseRecord[];
   isLoading?: boolean;
+  canViewCosts?: boolean;
   onOpenNewProduct: () => void;
   onStartAudit: () => void;
   onNavigateToSales?: () => void;
@@ -50,6 +53,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   sales = [],
   expenses = [],
   isLoading = false,
+  canViewCosts = true,
   onOpenNewProduct,
   onStartAudit,
   onNavigateToSales,
@@ -360,6 +364,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             <Plus className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>Nuevo Producto</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              document.getElementById('rotacion-articulos')?.scrollIntoView({ behavior: 'smooth' });
+            }}
+            className="min-h-[44px] bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 px-3.5 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold hover:bg-amber-100 dark:hover:bg-amber-950/80 active:scale-95 transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Trophy className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Top y Estancados</span>
           </button>
           <button
             onClick={onStartAudit}
@@ -770,6 +784,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Top Más Vendidos y Artículos Estancados */}
+      {!isLoading && (
+        <ProductRotationPanel
+          inventory={inventory}
+          sales={sales}
+          canViewCosts={canViewCosts}
+          onFilterInventoryByCode={onFilterInventoryByCode}
+        />
+      )}
 
       {/* Historial de Auditorías Recientes */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-800 p-6 flex flex-col">

@@ -4829,6 +4829,14 @@ export const App: React.FC = () => {
                       sales={visibleSalesForSession}
                       expenses={posFinanceData.expenses}
                       isLoading={isInventoryLoading}
+                      canViewCosts={
+                        !userSession ||
+                        userSession.role === 'admin' ||
+                        Boolean(
+                          matchedCollabForSession?.salesPermissions?.canViewCostsAndProfits ??
+                            userSession.salesPermissions?.canViewCostsAndProfits
+                        )
+                      }
                       onOpenNewProduct={() => {
                         handleTabChange('inventory');
                         setOpenProductModalTrigger(true);

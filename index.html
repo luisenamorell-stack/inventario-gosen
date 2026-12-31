@@ -80,13 +80,13 @@
     }
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function() {
-        navigator.serviceWorker.register('/sw.js?v=miapphn5').then(
+        navigator.serviceWorker.register('/sw.js?v=miapphn5', { updateViaCache: 'none' }).then(
           function(reg) {
-            reg.update();
+            if (navigator.onLine !== false) {
+              reg.update().catch(function() {});
+            }
           },
-          function(err) {
-            console.log('MIAPPHN ServiceWorker registration failed: ', err);
-          }
+          function() {}
         );
       });
     }

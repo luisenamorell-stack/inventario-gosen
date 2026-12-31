@@ -154,6 +154,27 @@ function ensureDataDirSync(): void {
   }
 }
 
+async function writeFileAtomicAsync(targetPath: string, content: string): Promise<void> {
+  const dir = path.dirname(targetPath);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    handle = await fs.promises.open(tmpPath, 'w');
+    await handle.writeFile(content, 'utf-8');
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
 function getClientIp(req: express.Request): string {
   const xff = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
   return xff || String(req.ip || req.socket?.remoteAddress || 'unknown');
@@ -1218,11 +1239,24 @@ function scoreServerProduct(item: any): number {
   return score;
 }
 
+function cleanupStaleSyncTempFiles(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) return;
+    const prefix = `${path.basename(SYNC_DB_FILE)}.tmp.`;
+    for (const entry of fs.readdirSync(DATA_DIR)) {
+      if (entry.startsWith(prefix)) {
+        try {
+          fs.unlinkSync(path.join(DATA_DIR, entry));
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
 const syncDbMemory: ServerSyncDatabase = (() => {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
+    ensureDataDirSync();
+    cleanupStaleSyncTempFiles();
     if (fs.existsSync(SYNC_DB_FILE)) {
       const raw = fs.readFileSync(SYNC_DB_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
@@ -1230,32 +1264,44 @@ const syncDbMemory: ServerSyncDatabase = (() => {
         return parsed as ServerSyncDatabase;
       }
     }
-  } catch (err) {
-    console.warn('Could not load initial sync_db.json, starting fresh:', err);
+  } catch {
+    console.warn('Corrupt cloud_sync_db.json detected; removing cache file and starting fresh (will re-hydrate from Firestore).');
+    try {
+      fs.unlinkSync(SYNC_DB_FILE);
+    } catch {}
   }
   return { tenants: {}, companies: {}, updatedAt: Date.now() };
 })();
 
 let saveSyncDbTimer: NodeJS.Timeout | null = null;
 let saveSyncDbInFlight = false;
+let saveSyncDbPending = false;
 function schedulePersistSyncDb(): void {
+  if (saveSyncDbInFlight) {
+    saveSyncDbPending = true;
+    return;
+  }
   if (saveSyncDbTimer) return;
   saveSyncDbTimer = setTimeout(() => {
     saveSyncDbTimer = null;
     if (saveSyncDbInFlight) {
-      schedulePersistSyncDb();
+      saveSyncDbPending = true;
       return;
     }
     saveSyncDbInFlight = true;
+    saveSyncDbPending = false;
     (async () => {
       try {
-        await fs.promises.mkdir(DATA_DIR, { recursive: true });
         const serialized = JSON.stringify(syncDbMemory);
-        await fs.promises.writeFile(SYNC_DB_FILE, serialized, 'utf-8');
+        await writeFileAtomicAsync(SYNC_DB_FILE, serialized);
       } catch (err) {
         console.warn('Could not persist cloud_sync_db.json:', err);
       } finally {
         saveSyncDbInFlight = false;
+        if (saveSyncDbPending) {
+          saveSyncDbPending = false;
+          schedulePersistSyncDb();
+        }
       }
     })();
   }, 2000);
@@ -5018,6 +5064,20 @@ app.post('/api/cloud-sync/collections', requireAuthSession, (req, res) => {
 // Dev / Prod Vite configuration
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
+
+  // Serve /sw.js directly before Vite middleware so it never stalls or 502s during dev warmup
+  app.get('/sw.js', (_req, res) => {
+    const prodSw = path.resolve(__dirname, 'dist', 'sw.js');
+    const publicSw = path.resolve(__dirname, 'public', 'sw.js');
+    const swPath = isProd && fs.existsSync(prodSw) ? prodSw : publicSw;
+    if (!fs.existsSync(swPath)) {
+      return res.status(404).end();
+    }
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    return res.sendFile(swPath);
+  });
 
   // Serve public/assets with aggressive caching in both dev and prod
   const publicAssetsPath = path.resolve(__dirname, 'public', 'assets');
