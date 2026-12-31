@@ -8634,7 +8634,14 @@ export function setCachedSaaSGlobalConfig(config: SaaSGlobalConfig): void {
 function sanitizeSaaSGlobalDoc(data: Record<string, any>): SaaSGlobalConfig {
   const announcements: SaaSAnnouncement[] = Array.isArray(data.announcements)
     ? data.announcements.map((a: any) => {
-        const displayMode = a.displayMode === 'animated-modal' ? 'animated-modal' : 'banner';
+        const displayMode =
+          a.displayMode === 'animated-modal'
+            ? 'animated-modal'
+            : a.displayMode === 'banner'
+            ? 'banner'
+            : a.type === 'update'
+            ? 'animated-modal'
+            : 'banner';
         const accentTheme = ['emerald', 'violet', 'indigo', 'amber'].includes(a.accentTheme)
           ? a.accentTheme
           : 'emerald';

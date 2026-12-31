@@ -1560,6 +1560,36 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
     });
   };
 
+  const handleToggleAnnouncementDisplayMode = async (annId: string) => {
+    if (!onSaveSaaSGlobalConfig || !saasGlobalConfig) return;
+    const target = (saasGlobalConfig.announcements || []).find((a) => a.id === annId);
+    if (!target) return;
+    const nextMode: SaaSAnnouncementDisplayMode =
+      target.displayMode === 'animated-modal' ? 'banner' : 'animated-modal';
+    const updated = (saasGlobalConfig.announcements || []).map((a) =>
+      a.id === annId
+        ? {
+            ...a,
+            displayMode: nextMode,
+            accentTheme: a.accentTheme || 'emerald',
+            versionLabel: a.versionLabel || 'Nuevas funciones disponibles',
+            ctaLabel: a.ctaLabel || '¡Genial, empezar!',
+          }
+        : a
+    );
+    await onSaveSaaSGlobalConfig({
+      ...saasGlobalConfig,
+      announcements: updated,
+      updatedAt: Date.now(),
+    });
+    showToast(
+      nextMode === 'animated-modal'
+        ? '✨ Convertido a Animación de pantalla completa para tus clientes.'
+        : 'Cambiado a banner superior.',
+      'success'
+    );
+  };
+
   const handleDeleteAnnouncement = async (annId: string) => {
     if (!onSaveSaaSGlobalConfig || !saasGlobalConfig) return;
     const updated = (saasGlobalConfig.announcements || []).filter((a) => a.id !== annId);
@@ -4849,17 +4879,42 @@ export const CompaniesSaaSView: React.FC<CompaniesSaaSViewProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                          {ann.displayMode === 'animated-modal' && (
-                            <button
-                              type="button"
-                              onClick={() => setPreviewAnnouncement(ann)}
-                              className="px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 font-bold text-[11px] cursor-pointer inline-flex items-center gap-1"
-                              title="Ver animación"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Ver</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewAnnouncement({
+                                ...ann,
+                                displayMode: 'animated-modal',
+                                accentTheme: ann.accentTheme || 'emerald',
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 font-bold text-[11px] cursor-pointer inline-flex items-center gap-1"
+                            title="Ver animación a pantalla completa"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Ver</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAnnouncementDisplayMode(ann.id)}
+                            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] cursor-pointer inline-flex items-center gap-1 ${
+                              ann.displayMode === 'animated-modal'
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                            }`}
+                            title={
+                              ann.displayMode === 'animated-modal'
+                                ? 'Cambiar a banner superior'
+                                : 'Convertir a animación de pantalla completa'
+                            }
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>
+                              {ann.displayMode === 'animated-modal'
+                                ? 'A banner'
+                                : 'Hacer animación'}
+                            </span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleToggleAnnouncementActive(ann.id)}

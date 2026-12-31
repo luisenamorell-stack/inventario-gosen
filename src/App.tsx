@@ -270,6 +270,7 @@ export const App: React.FC = () => {
     }
   });
   const [sessionSnoozedAnnouncements, setSessionSnoozedAnnouncements] = useState<string[]>([]);
+  const [manualOpenAnnouncementId, setManualOpenAnnouncementId] = useState<string | null>(null);
   const [expiryBannerDismissedToday, setExpiryBannerDismissedToday] = useState<boolean>(false);
 
   // Public Customer Catalog Mode Detection (?catalogo=1 or /catalogo/<slug>)
@@ -4389,14 +4390,18 @@ export const App: React.FC = () => {
   const visibleBannerAnnouncements = visibleAnnouncements.filter(
     (ann) => ann.displayMode !== 'animated-modal'
   );
+  const manualOpenAnnouncement = manualOpenAnnouncementId
+    ? (saasGlobalConfig.announcements || []).find((a) => a.id === manualOpenAnnouncementId) || null
+    : null;
   const activeAnimatedAnnouncement =
-    !isSuperAdminSession && !showSplash
+    manualOpenAnnouncement ||
+    (!isSuperAdminSession && !showSplash
       ? visibleAnnouncements.find(
           (ann) =>
             ann.displayMode === 'animated-modal' &&
             !sessionSnoozedAnnouncements.includes(ann.id)
         ) || null
-      : null;
+      : null);
 
   const isCurrentUserRouteCollector = isCollaboratorRouteCollector(
     userSession,
@@ -4643,13 +4648,24 @@ export const App: React.FC = () => {
                 <span className="opacity-95">{ann.message}</span>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => handleDismissAnnouncement(ann.id)}
-              className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-extrabold text-[11px] shrink-0 cursor-pointer"
-            >
-              Entendido
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {ann.type === 'update' && (
+                <button
+                  type="button"
+                  onClick={() => setManualOpenAnnouncementId(ann.id)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-[11px] shrink-0 cursor-pointer"
+                >
+                  Ver
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleDismissAnnouncement(ann.id)}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-extrabold text-[11px] shrink-0 cursor-pointer"
+              >
+                Entendido
+              </button>
+            </div>
           </div>
         ))}
 
@@ -4658,14 +4674,18 @@ export const App: React.FC = () => {
           <WhatsNewModal
             announcement={activeAnimatedAnnouncement}
             brandName={saasGlobalConfig.saasBrandName || 'MIAPPHN'}
-            onDismiss={() => handleDismissAnnouncement(activeAnimatedAnnouncement.id)}
-            onRemindLater={() =>
+            onDismiss={() => {
+              setManualOpenAnnouncementId(null);
+              handleDismissAnnouncement(activeAnimatedAnnouncement.id);
+            }}
+            onRemindLater={() => {
+              setManualOpenAnnouncementId(null);
               setSessionSnoozedAnnouncements((prev) =>
                 prev.includes(activeAnimatedAnnouncement.id)
                   ? prev
                   : [...prev, activeAnimatedAnnouncement.id]
-              )
-            }
+              );
+            }}
           />
         )}
 

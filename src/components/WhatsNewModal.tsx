@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Sparkles, Rocket, X, CheckCircle2, Eye, ArrowRight } from 'lucide-react';
 import { SaaSAnnouncement, SaaSAnnouncementAccentTheme } from '../types';
 
@@ -100,13 +101,18 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   };
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         triggerClose(onRemindLater || onDismiss);
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [onDismiss, onRemindLater]);
 
   // Lightweight 60fps confetti / sparkle burst canvas (respects prefers-reduced-motion)
@@ -215,32 +221,32 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
     };
   }, [theme.particleColors]);
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="whats-new-title"
-      className={`fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-5 overflow-y-auto transition-opacity duration-200 ${
+      className={`fixed inset-0 w-screen h-[100dvh] z-[9990] flex items-center justify-center p-3 sm:p-6 overflow-y-auto transition-opacity duration-200 ${
         isClosing ? 'opacity-0' : 'opacity-100'
       }`}
     >
-      {/* Backdrop */}
+      {/* Full-viewport Backdrop */}
       <div
-        className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm"
+        className="fixed inset-0 w-screen h-[100dvh] bg-slate-950/75 backdrop-blur-md"
         onClick={() => triggerClose(onRemindLater || onDismiss)}
         aria-hidden="true"
       />
 
-      {/* Confetti / Sparkle Burst Canvas */}
+      {/* Full-viewport Confetti / Sparkle Burst Canvas */}
       <canvas
         ref={canvasRef}
-        className="fixed inset-0 pointer-events-none z-[121]"
+        className="fixed inset-0 w-screen h-[100dvh] pointer-events-none z-[9991]"
         aria-hidden="true"
       />
 
-      {/* Card */}
+      {/* Centered Card */}
       <div
-        className={`relative z-[122] w-full max-w-lg rounded-3xl bg-white shadow-2xl border border-white/40 overflow-hidden my-auto transform transition-all duration-300 ${
+        className={`relative z-[9992] w-full max-w-lg rounded-3xl bg-white shadow-2xl border border-white/40 overflow-hidden my-auto transform transition-all duration-300 ${
           isClosing ? 'scale-95 opacity-0 translate-y-2' : 'whatsnew-card-enter'
         }`}
       >
@@ -416,4 +422,9 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
       `}</style>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };
