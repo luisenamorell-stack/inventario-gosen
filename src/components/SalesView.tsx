@@ -72,6 +72,7 @@ import {
 } from '../utils/productSearch';
 import {
   ShoppingCart,
+  BookmarkCheck,
   Search,
   Plus,
   Minus,
@@ -103,6 +104,8 @@ import {
   Tag,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  LayoutGrid,
   Copy,
   MessageCircle,
   Share2,
@@ -127,6 +130,7 @@ import { playSound } from '../utils/audio';
 import { PosProductGridSkeleton } from './SkeletonLoaders';
 import { POSFinanceTabs } from './POSFinanceTabs';
 import { SaveQuotationModal, POSQuotationsTab } from './POSQuotationsView';
+import { LayawaysTab } from './LayawaysView';
 
 export const WhatsAppIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
@@ -146,6 +150,7 @@ export const WhatsAppIcon: React.FC<{ className?: string }> = ({ className = 'w-
 export type SalesSubTab =
   | 'pos'
   | 'quotations'
+  | 'layaways'
   | 'warranty'
   | 'cash-register'
   | 'credits'
@@ -263,48 +268,28 @@ export const SalesView: React.FC<SalesViewProps> = ({
       : initialSubTab
   );
   const hasAutoOpenedCollectorTabRef = useRef<boolean>(false);
-  const subTabsScrollRef = useRef<HTMLDivElement | null>(null);
-  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
-  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
-
-  const updateSubTabsScrollButtons = () => {
-    const el = subTabsScrollRef.current;
-    if (!el) return;
-    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-    setCanScrollTabsLeft(el.scrollLeft > 4);
-    setCanScrollTabsRight(maxScroll - el.scrollLeft > 4);
-  };
+  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const el = subTabsScrollRef.current;
-    if (!el) return;
-    updateSubTabsScrollButtons();
-    const rafId = requestAnimationFrame(updateSubTabsScrollButtons);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSubTabsScrollButtons) : null;
-    if (ro) ro.observe(el);
-    window.addEventListener('resize', updateSubTabsScrollButtons);
-    return () => {
-      cancelAnimationFrame(rafId);
-      if (ro) ro.disconnect();
-      window.removeEventListener('resize', updateSubTabsScrollButtons);
+    if (!isMoreMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setIsMoreMenuOpen(false);
+      }
     };
-  }, [isAdminUser, storeSettings?.enableWarrantyModule, canViewCostsAndProfits, Boolean(onOpenRestaurant), activeSubTab]);
-
-  const scrollSubTabsBy = (deltaX: number) => {
-    const el = subTabsScrollRef.current;
-    if (!el) return;
-    el.scrollBy({ left: deltaX, behavior: 'smooth' });
-  };
-
-  const handleSubTabsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    const el = subTabsScrollRef.current;
-    if (!el) return;
-    if (el.scrollWidth <= el.clientWidth) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      el.scrollLeft += e.deltaY;
-      updateSubTabsScrollButtons();
-    }
-  };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMoreMenuOpen]);
 
   const setActiveSubTab = (next: SalesSubTab) => {
     setActiveSubTabState(next);
@@ -1376,22 +1361,29 @@ export const SalesView: React.FC<SalesViewProps> = ({
       >
     >
   ) => {
-    setCart((prev) =>
-      prev.map((item) => {
-        if (item.code !== code) return item;
-        const nextItem: SaleItem = {
-          ...item,
-          ...updates,
-        };
-        if (updates.warrantyCodes) {
-          const nonEmpty = updates.warrantyCodes.map((c) => c.trim()).filter(Boolean);
-          nextItem.warrantyCode = nonEmpty.join(', ');
-        }
-        return nextItem;
-      })
+    const nextCart = cart.map((item) => {
+      if (item.code !== code) return item;
+      const nextItem: SaleItem = {
+        ...item,
+        ...updates,
+      };
+      if (updates.warrantyCodes) {
+        const nonEmpty = updates.warrantyCodes.map((c) => c.trim()).filter(Boolean);
+        nextItem.warrantyCode = nonEmpty.join(', ');
+      }
+      return nextItem;
+    });
+    setCart(nextCart);
+    const anyItemHasWarranty = nextCart.some(
+      (it) =>
+        it.hasWarranty === true ||
+        Boolean(it.warrantyCode && it.warrantyCode.trim()) ||
+        Boolean(it.warrantyCodes && it.warrantyCodes.some((c) => c && c.trim()))
     );
-    if (updates.hasWarranty || updates.warrantyCode || (updates.warrantyCodes && updates.warrantyCodes.some(Boolean))) {
+    if (anyItemHasWarranty) {
       setPosIncludeWarranty(true);
+    } else if (updates.hasWarranty === false) {
+      setPosIncludeWarranty(false);
     }
   };
 
@@ -1461,8 +1453,15 @@ export const SalesView: React.FC<SalesViewProps> = ({
             warrantyDuration: fallbackDur,
           };
         }
-        // Materialize sibling items if invoice had warrantyInfo.enabled
-        if (sale.warrantyInfo?.enabled && it.hasWarranty !== false && !it.hasWarranty) {
+        // Materialize sibling items ONLY on legacy invoices that had zero explicit per-item warranty choices
+        const saleHasExplicitItemChoice = (sale.items || []).some(
+          (si) =>
+            si.hasWarranty === true ||
+            si.hasWarranty === false ||
+            Boolean(si.warrantyCode && si.warrantyCode.trim()) ||
+            Boolean(si.warrantyCodes && si.warrantyCodes.some((c) => c && c.trim()))
+        );
+        if (!saleHasExplicitItemChoice && sale.warrantyInfo?.enabled && it.hasWarranty !== false && !it.hasWarranty) {
           return {
             ...it,
             hasWarranty: true,
@@ -1532,7 +1531,14 @@ export const SalesView: React.FC<SalesViewProps> = ({
             hasWarranty: false,
           };
         }
-        if (sale.warrantyInfo?.enabled && it.hasWarranty !== false) {
+        const saleHasExplicitItemChoice = (sale.items || []).some(
+          (si) =>
+            si.hasWarranty === true ||
+            si.hasWarranty === false ||
+            Boolean(si.warrantyCode && si.warrantyCode.trim()) ||
+            Boolean(si.warrantyCodes && si.warrantyCodes.some((c) => c && c.trim()))
+        );
+        if (!saleHasExplicitItemChoice && sale.warrantyInfo?.enabled && it.hasWarranty !== false) {
           return {
             ...it,
             hasWarranty: true,
@@ -2200,12 +2206,33 @@ export const SalesView: React.FC<SalesViewProps> = ({
             ).toFixed(2)
           );
 
+      // Explicitly mark every line item as covered (true) or excluded (false) from warranty
+      const itemsWithResolvedWarranty: SaleItem[] = finalItemsForSale.map((it) => {
+        const hasCode =
+          Boolean(it.warrantyCode && it.warrantyCode.trim()) ||
+          Boolean(it.warrantyCodes && it.warrantyCodes.some((c) => c && c.trim()));
+        const isCovered = it.hasWarranty !== false && (it.hasWarranty === true || hasCode);
+        if (isCovered) {
+          return {
+            ...it,
+            hasWarranty: true,
+            warrantyDuration: it.warrantyDuration || posWarrantyDuration.trim() || '30 Días',
+          };
+        }
+        return {
+          ...it,
+          hasWarranty: false,
+        };
+      });
+
+      const itemsWithWarranty = itemsWithResolvedWarranty.filter((it) => it.hasWarranty === true);
+
       // Build temporary sale snapshot to resolve initial CreditContractData when paymentMethod === 'credit'
       const baseSaleData: Omit<SaleRecord, 'id'> = {
         saleNumber,
         timestamp: Date.now(),
         date: dateFormatted,
-        items: finalItemsForSale,
+        items: itemsWithResolvedWarranty,
         totalItems: totalCartItemsCount,
         subtotal: rawItemsSubtotal,
         discount: finalDiscountForSale,
@@ -2251,14 +2278,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
         loyaltyDiscountAmount: ptsDiscountLps > 0 ? ptsDiscountLps : undefined,
         loyaltyPointsBalanceAfter: nextPtsBalance,
         warrantyInfo: (() => {
-          const itemsWithWarranty = finalItemsForSale.filter(
-            (it) =>
-              it.hasWarranty ||
-              Boolean(it.warrantyCode && it.warrantyCode.trim()) ||
-              Boolean(it.warrantyCodes && it.warrantyCodes.some((c) => c && c.trim()))
-          );
-          const shouldEnableWarranty = posIncludeWarranty || itemsWithWarranty.length > 0;
-          if (!shouldEnableWarranty) return undefined;
+          if (itemsWithWarranty.length === 0) return undefined;
           const itemCodesSummary = itemsWithWarranty
             .map((it) => {
               const cStr =
@@ -2834,17 +2854,30 @@ export const SalesView: React.FC<SalesViewProps> = ({
     }
     msg += `━━━━━━━━━━━━━━━━━━━━━\n`;
     msg += `🛍️ *ARTÍCULO(S) CUBIERTO(S):*\n`;
+    const saleHasAnyExplicitWarrantyChoice = (sale.items || []).some(
+      (si) =>
+        si.hasWarranty === true ||
+        si.hasWarranty === false ||
+        Boolean(si.warrantyCode && si.warrantyCode.trim()) ||
+        Boolean(si.warrantyCodes && si.warrantyCodes.some((c) => c && c.trim()))
+    );
     (sale.items || []).forEach((it) => {
       const itemWCode =
         it.warrantyCodes && it.warrantyCodes.filter(Boolean).length > 0
           ? it.warrantyCodes.filter(Boolean).join(', ')
           : it.warrantyCode || '';
+      const isItemCovered =
+        it.hasWarranty !== false &&
+        (it.hasWarranty === true ||
+          Boolean(itemWCode) ||
+          (!saleHasAnyExplicitWarrantyChoice && Boolean(sale.warrantyInfo?.enabled)));
+      if (!isItemCovered && !it.warrantyDisabled) return;
       msg += `• *${it.quantity}x* ${it.name} _(Cód Art: ${it.code} • L. ${it.subtotal.toFixed(2)})_\n`;
       if (it.warrantyDisabled) {
         msg += `  ⛔ *GARANTÍA DESACTIVADA*${itemWCode ? ` _(Cód: ${itemWCode})_` : ''}${
           it.warrantyDisabledReason ? ` • _Motivo: ${it.warrantyDisabledReason}_` : ''
         }\n`;
-      } else if (it.hasWarranty !== false && (itemWCode || it.hasWarranty)) {
+      } else {
         msg += `  🛡️ *Código de Garantía:* *${itemWCode || 'Cubierto'}*${
           it.warrantyDuration ? ` • Plazo: *${it.warrantyDuration}*` : ''
         }${it.warrantyNotes ? ` • _${it.warrantyNotes}_` : ''}\n`;
@@ -3814,275 +3847,530 @@ export const SalesView: React.FC<SalesViewProps> = ({
     showToast(`Cotización ${quote.quotationNumber} eliminada.`, 'info');
   };
 
+  const activeLayawaysCount = useMemo(
+    () =>
+      (posFinanceData?.layaways || []).filter(
+        (l) => l.status === 'active' || l.status === 'paid'
+      ).length,
+    [posFinanceData?.layaways]
+  );
+
+  const hasOpenShift = useMemo(
+    () => (posFinanceData?.shifts || []).some((s) => s.status === 'open'),
+    [posFinanceData?.shifts]
+  );
+
+  const pendingCreditsCount = useMemo(
+    () =>
+      salesForCreditsView.filter(
+        (s) =>
+          s.status === 'completed' &&
+          (s.balanceDue ??
+            (s.paymentMethod === 'credit' ? s.total - (s.amountPaid || 0) : 0)) > 0.01
+      ).length,
+    [salesForCreditsView]
+  );
+
+  const unreadCollectorAlertsCount = useMemo(
+    () =>
+      (posFinanceData?.routeCollectorAlerts || []).filter((a) => a.status === 'unread').length,
+    [posFinanceData?.routeCollectorAlerts]
+  );
+
+  const activeWarrantyBadgeCount = useMemo(() => {
+    if (!canUseWarrantyModule) return 0;
+    return visibleSales.reduce((acc, s) => {
+      const hasExplicitItemChoice = (s.items || []).some(
+        (si) =>
+          si.hasWarranty === true ||
+          si.hasWarranty === false ||
+          Boolean(si.warrantyCode && si.warrantyCode.trim()) ||
+          Boolean(si.warrantyCodes && si.warrantyCodes.some((c) => c && c.trim()))
+      );
+      return (
+        acc +
+        (s.items || []).filter((it) => {
+          if (it.hasWarranty === false || it.warrantyDisabled) return false;
+          const hasCode =
+            Boolean(it.warrantyCode && it.warrantyCode.trim()) ||
+            Boolean(it.warrantyCodes && it.warrantyCodes.some((c) => c && c.trim()));
+          return (
+            it.hasWarranty === true ||
+            hasCode ||
+            (!hasExplicitItemChoice && Boolean(s.warrantyInfo?.enabled))
+          );
+        }).length
+      );
+    }, 0);
+  }, [canUseWarrantyModule, visibleSales]);
+
   // For a Route Collector Collaborator, lock them directly into their Exclusive Route Collector Panel ('credits')
-  // Regular POS collaborators can switch between 'pos' and 'quotations'
+  // Regular POS collaborators can switch between 'pos', 'quotations', and 'layaways'
   const effectiveSubTab: SalesSubTab = !isAdminUser
     ? isRouteCollectorCollab
       ? 'credits'
       : activeSubTab === 'quotations'
       ? 'quotations'
+      : activeSubTab === 'layaways'
+      ? 'layaways'
       : 'pos'
     : activeSubTab === 'warranty' && !canUseWarrantyModule
     ? 'pos'
     : activeSubTab;
 
+  const secondaryTabMeta: Partial<Record<SalesSubTab, { label: string; colorClass: string }>> = {
+    quotations: { label: 'En Espera', colorClass: 'bg-amber-50 text-amber-900 border-amber-200' },
+    layaways: { label: 'Apartados', colorClass: 'bg-violet-50 text-violet-900 border-violet-200' },
+    'cash-register': { label: 'Caja / Arqueo', colorClass: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+    history: { label: 'Historial', colorClass: 'bg-slate-900 text-white border-slate-900' },
+    credits: { label: 'Cuentas por Cobrar', colorClass: 'bg-amber-50 text-amber-900 border-amber-200' },
+    loyalty: { label: 'Clientes VIP', colorClass: 'bg-amber-50 text-amber-900 border-amber-300' },
+    warranty: { label: 'Garantías', colorClass: 'bg-teal-50 text-teal-800 border-teal-200' },
+    expenses: { label: 'Gastos y Utilidad', colorClass: 'bg-rose-50 text-rose-800 border-rose-200' },
+  };
+  const activeSecondaryMeta = secondaryTabMeta[effectiveSubTab];
+
+  const selectSubTabFromMenu = (tab: SalesSubTab) => {
+    setActiveSubTab(tab);
+    setIsMoreMenuOpen(false);
+  };
+
+  const hasPendingMenuActivity =
+    unreadCollectorAlertsCount > 0 ||
+    pendingQuotationsCount > 0 ||
+    activeLayawaysCount > 0 ||
+    (hasOpenShift && effectiveSubTab !== 'cash-register' && isAdminUser);
+
   return (
     <div className="flex-1 flex flex-col h-full min-h-0 w-full bg-slate-100/80 overflow-hidden">
-      {/* Top Bar / Navigation Tabs — Hidden for Route Collector Collaborators so they only see their Exclusive Route Collector Panel */}
+      {/* Ultra-clean Adaptive Top Bar — Vender + single grouped "Más funciones" menu */}
       {(isAdminUser || !isRouteCollectorCollab) && (
-        <div className="bg-white border-b border-slate-200 shrink-0 shadow-2xs">
-          <div className="w-full max-w-[1680px] mx-auto px-2.5 sm:px-5 md:px-6 lg:px-8 py-2 sm:py-2.5 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2">
-            <div className="hidden sm:flex items-center justify-between min-w-0 shrink-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 tracking-tight flex items-center gap-2 truncate">
-                <ShoppingCart className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600 shrink-0" />
-                <span className="truncate">Ventas &amp; Facturación</span>
-              </h1>
+        <div className="bg-white border-b border-slate-200/90 shrink-0 shadow-2xs relative z-30">
+          <div className="w-full max-w-[1680px] mx-auto px-3 sm:px-5 md:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 sm:gap-3">
+            {/* Left: Primary POS button + title / active section indicator */}
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              {effectiveSubTab === 'pos' ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('pos')}
+                  className="h-9 flex items-center gap-2 px-3 sm:px-3.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-bold shadow-xs cursor-pointer whitespace-nowrap shrink-0 active:scale-95 transition-all"
+                >
+                  <ShoppingCart className="w-4 h-4 shrink-0" />
+                  <span>Vender</span>
+                  {cart.length > 0 && (
+                    <span className="bg-white text-emerald-800 text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 leading-none">
+                      {totalCartItemsCount}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('pos')}
+                  className="h-9 flex items-center gap-1.5 px-2.5 sm:px-3.5 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-800 hover:text-emerald-800 border border-slate-200/80 hover:border-emerald-200 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap shrink-0 active:scale-95 transition-all"
+                >
+                  <ChevronLeft className="w-4 h-4 shrink-0" />
+                  <span>Vender</span>
+                  {cart.length > 0 && (
+                    <span className="bg-emerald-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 leading-none">
+                      {totalCartItemsCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              <div className="h-5 w-px bg-slate-200 shrink-0 hidden sm:block" aria-hidden="true" />
+
+              {activeSecondaryMeta ? (
+                <h1 className="text-xs sm:text-sm font-extrabold text-slate-900 tracking-tight truncate">
+                  {activeSecondaryMeta.label}
+                </h1>
+              ) : (
+                <h1 className="hidden sm:block text-sm font-bold text-slate-500 tracking-tight truncate">
+                  Ventas &amp; Facturación
+                </h1>
+              )}
             </div>
 
-            {/* View Switcher Tabs — Smooth horizontal scroll with PC left/right arrows & mouse-wheel support */}
-            <div className="relative flex items-center gap-1 flex-1 min-w-0 max-w-full">
-              {canScrollTabsLeft && (
-                <button
-                  type="button"
-                  onClick={() => scrollSubTabsBy(-280)}
-                  title="Desplazar pestañas a la izquierda"
-                  aria-label="Desplazar pestañas a la izquierda"
-                  className="shrink-0 w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-              )}
-
-              <div
-                ref={subTabsScrollRef}
-                onScroll={updateSubTabsScrollButtons}
-                onWheel={handleSubTabsWheel}
-                className="flex-1 min-w-0 flex items-center justify-start gap-1.5 sm:gap-2 bg-slate-100/90 p-1 sm:p-1.5 rounded-2xl border border-slate-200/80 overflow-x-auto scroll-smooth"
-              >
+            {/* Right: Single responsive "Más funciones" dropdown */}
+            <div ref={moreMenuRef} className="relative shrink-0">
               <button
                 type="button"
-                onClick={() => setActiveSubTab('pos')}
-                className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                  effectiveSubTab === 'pos'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
+                onClick={() => setIsMoreMenuOpen((prev) => !prev)}
+                aria-haspopup="menu"
+                aria-expanded={isMoreMenuOpen}
+                className={`h-9 sm:h-10 flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold border transition-all cursor-pointer whitespace-nowrap active:scale-95 ${
+                  activeSecondaryMeta
+                    ? `${activeSecondaryMeta.colorClass} shadow-xs`
+                    : isMoreMenuOpen
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
                 }`}
               >
-                <ShoppingCart className="w-4 h-4 shrink-0" />
-                <span>Nueva Venta (POS)</span>
-                {cart.length > 0 && (
-                  <span className="bg-white text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 shadow-2xs">
-                    {totalCartItemsCount}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('quotations')}
-                className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                  effectiveSubTab === 'quotations'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
-                }`}
-              >
-                <Clock className="w-4 h-4 shrink-0" />
-                <span>Cotizaciones / Espera</span>
-                {pendingQuotationsCount > 0 && (
+                <LayoutGrid className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Más funciones</span>
+                <span className="sm:hidden">Funciones</span>
+                {hasPendingMenuActivity && (
                   <span
-                    className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
-                      effectiveSubTab === 'quotations'
-                        ? 'bg-white text-amber-900'
-                        : 'bg-amber-100 text-amber-900'
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      unreadCollectorAlertsCount > 0
+                        ? 'bg-rose-500 animate-pulse'
+                        : hasOpenShift && effectiveSubTab !== 'cash-register' && isAdminUser
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
                     }`}
-                  >
-                    {pendingQuotationsCount}
-                  </span>
+                    title={
+                      unreadCollectorAlertsCount > 0
+                        ? 'Alertas de cobradores sin leer'
+                        : hasOpenShift && isAdminUser
+                        ? 'Caja abierta'
+                        : 'Pendientes en Espera o Apartados'
+                    }
+                  />
                 )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                    isMoreMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
-              {onOpenRestaurant && (
-                <button
-                  type="button"
-                  onClick={onOpenRestaurant}
-                  className="min-h-[38px] flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-300 shadow-2xs"
-                  title="Abrir Salón de Mesas y Comandera de Cocina"
+              {isMoreMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Más funciones de ventas"
+                  className="absolute right-0 mt-2 w-[min(21rem,calc(100vw-1.5rem))] max-h-[calc(100vh-5rem)] overflow-y-auto overscroll-contain bg-white rounded-2xl border border-slate-200 shadow-xl shadow-slate-900/12 p-2 z-50 animate-tab-fade"
                 >
-                  <UtensilsCrossed className="w-4 h-4 text-orange-600 shrink-0" />
-                  <span>Mesas / Comandera</span>
-                </button>
-              )}
-
-              {isAdminUser && (
-                <>
-                  {canUseWarrantyModule && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveSubTab('warranty')}
-                      className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                        effectiveSubTab === 'warranty'
-                          ? 'bg-teal-600 text-white shadow-xs'
-                          : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
-                      }`}
-                    >
-                      <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>Consultar Garantía</span>
-                      {(() => {
-                        const activeWarrantyBadgeCount = visibleSales.reduce(
-                          (acc, s) =>
-                            acc +
-                            (s.items || []).filter((it) => {
-                              if (it.hasWarranty === false || it.warrantyDisabled) return false;
-                              return (
-                                it.hasWarranty ||
-                                Boolean(it.warrantyCode) ||
-                                Boolean(it.warrantyCodes && it.warrantyCodes.some(Boolean)) ||
-                                Boolean(s.warrantyInfo?.enabled)
-                              );
-                            }).length,
-                          0
-                        );
-                        return activeWarrantyBadgeCount > 0 ? (
-                          <span className="bg-teal-100 text-teal-900 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0">
-                            {activeWarrantyBadgeCount}
+                  {/* Operación Diaria */}
+                  <div className="mb-1">
+                    <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Operación diaria
+                    </div>
+                    <div className="space-y-0.5">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => selectSubTabFromMenu('pos')}
+                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                          effectiveSubTab === 'pos'
+                            ? 'bg-emerald-50 text-emerald-900'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                            <ShoppingCart className="w-4 h-4" />
                           </span>
-                        ) : null;
-                      })()}
-                    </button>
+                          <span className="min-w-0">
+                            <span className="block font-bold text-slate-900 truncate">
+                              Vender (POS)
+                            </span>
+                            <span className="block text-[11px] font-normal text-slate-500 truncate">
+                              Punto de venta y facturación
+                            </span>
+                          </span>
+                        </span>
+                        {cart.length > 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
+                            {totalCartItemsCount}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => selectSubTabFromMenu('quotations')}
+                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                          effectiveSubTab === 'quotations'
+                            ? 'bg-amber-50 text-amber-900'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                            <Clock className="w-4 h-4" />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block font-bold text-slate-900 truncate">
+                              En Espera / Cotizaciones
+                            </span>
+                            <span className="block text-[11px] font-normal text-slate-500 truncate">
+                              Retomar ventas y presupuestos
+                            </span>
+                          </span>
+                        </span>
+                        {pendingQuotationsCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 shrink-0">
+                            {pendingQuotationsCount}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => selectSubTabFromMenu('layaways')}
+                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                          effectiveSubTab === 'layaways'
+                            ? 'bg-violet-50 text-violet-900'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
+                            <BookmarkCheck className="w-4 h-4" />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block font-bold text-slate-900 truncate">
+                              Apartados
+                            </span>
+                            <span className="block text-[11px] font-normal text-slate-500 truncate">
+                              Planes de pago y contratos
+                            </span>
+                          </span>
+                        </span>
+                        {activeLayawaysCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 text-violet-900 shrink-0">
+                            {activeLayawaysCount}
+                          </span>
+                        )}
+                      </button>
+
+                      {isAdminUser && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => selectSubTabFromMenu('cash-register')}
+                          className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                            effectiveSubTab === 'cash-register'
+                              ? 'bg-emerald-50 text-emerald-900'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                              <Wallet className="w-4 h-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block font-bold text-slate-900 truncate">
+                                Caja / Arqueo
+                              </span>
+                              <span className="block text-[11px] font-normal text-slate-500 truncate">
+                                {hasOpenShift ? 'Turno abierto ahora' : 'Abrir o cerrar caja'}
+                              </span>
+                            </span>
+                          </span>
+                          {hasOpenShift && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
+                              Abierta
+                            </span>
+                          )}
+                        </button>
+                      )}
+
+                      {isAdminUser && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => selectSubTabFromMenu('history')}
+                          className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                            effectiveSubTab === 'history'
+                              ? 'bg-slate-100 text-slate-900'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                              <History className="w-4 h-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block font-bold text-slate-900 truncate">
+                                Historial de Ventas
+                              </span>
+                              <span className="block text-[11px] font-normal text-slate-500 truncate">
+                                Reimprimir, editar o exportar
+                              </span>
+                            </span>
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700 shrink-0">
+                            {visibleSales.length}
+                          </span>
+                        </button>
+                      )}
+
+                      {onOpenRestaurant && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsMoreMenuOpen(false);
+                            onOpenRestaurant();
+                          }}
+                          className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold text-slate-700 hover:bg-orange-50/70 transition-colors cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-8 h-8 rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
+                              <UtensilsCrossed className="w-4 h-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block font-bold text-slate-900 truncate">
+                                Mesas / Comandera
+                              </span>
+                              <span className="block text-[11px] font-normal text-slate-500 truncate">
+                                Salón y cocina en vivo
+                              </span>
+                            </span>
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Clientes y cobros */}
+                  {isAdminUser && (
+                    <div className="mb-1 pt-1 border-t border-slate-100">
+                      <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Clientes y cobros
+                      </div>
+                      <div className="space-y-0.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => selectSubTabFromMenu('credits')}
+                          className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                            effectiveSubTab === 'credits'
+                              ? 'bg-amber-50 text-amber-900'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                              <Users className="w-4 h-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block font-bold text-slate-900 truncate">
+                                Cuentas por Cobrar
+                              </span>
+                              <span className="block text-[11px] font-normal text-slate-500 truncate">
+                                Créditos, abonos y rutas
+                              </span>
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {unreadCollectorAlertsCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white animate-pulse">
+                                {unreadCollectorAlertsCount}
+                              </span>
+                            )}
+                            {pendingCreditsCount > 0 && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">
+                                {pendingCreditsCount}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => selectSubTabFromMenu('loyalty')}
+                          className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                            effectiveSubTab === 'loyalty'
+                              ? 'bg-amber-50 text-amber-950'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-8 h-8 rounded-lg bg-yellow-50 text-amber-600 flex items-center justify-center shrink-0">
+                              <Award className="w-4 h-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block font-bold text-slate-900 truncate">
+                                Clientes VIP / Puntos
+                              </span>
+                              <span className="block text-[11px] font-normal text-slate-500 truncate">
+                                Fidelización y premios
+                              </span>
+                            </span>
+                          </span>
+                          {loyaltyCustomers.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 shrink-0">
+                              {loyaltyCustomers.length}
+                            </span>
+                          )}
+                        </button>
+
+                        {canUseWarrantyModule && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => selectSubTabFromMenu('warranty')}
+                            className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                              effectiveSubTab === 'warranty'
+                                ? 'bg-teal-50 text-teal-900'
+                                : 'text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span className="w-8 h-8 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+                                <ShieldCheck className="w-4 h-4" />
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block font-bold text-slate-900 truncate">
+                                  Consultar Garantías
+                                </span>
+                                <span className="block text-[11px] font-normal text-slate-500 truncate">
+                                  Artículos cubiertos y reclamos
+                                </span>
+                              </span>
+                            </span>
+                            {activeWarrantyBadgeCount > 0 && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 text-teal-900 shrink-0">
+                                {activeWarrantyBadgeCount}
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('cash-register')}
-                    className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                      effectiveSubTab === 'cash-register'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
-                    }`}
-                  >
-                    <Wallet className="w-4 h-4 shrink-0" />
-                    <span>Caja / Arqueo</span>
-                    {(posFinanceData?.shifts || []).some((s) => s.status === 'open') && (
-                      <span
-                        className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0 ring-2 ring-emerald-300"
-                        title="Caja Abierta"
-                      />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('credits')}
-                    className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                      effectiveSubTab === 'credits'
-                        ? 'bg-amber-600 text-white shadow-xs'
-                        : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
-                    }`}
-                  >
-                    <Users className="w-4 h-4 shrink-0" />
-                    <span>Cuentas por Cobrar</span>
-                    {salesForCreditsView.filter(
-                      (s) =>
-                        s.status === 'completed' &&
-                        (s.balanceDue ??
-                          (s.paymentMethod === 'credit' ? s.total - (s.amountPaid || 0) : 0)) > 0.01
-                    ).length > 0 && (
-                      <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0">
-                        {
-                          salesForCreditsView.filter(
-                            (s) =>
-                              s.status === 'completed' &&
-                              (s.balanceDue ??
-                                (s.paymentMethod === 'credit'
-                                  ? s.total - (s.amountPaid || 0)
-                                  : 0)) > 0.01
-                          ).length
-                        }
-                      </span>
-                    )}
-                    {(posFinanceData?.routeCollectorAlerts || []).filter(
-                      (a) => a.status === 'unread'
-                    ).length > 0 && (
-                      <span
-                        className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 animate-pulse"
-                        title="Alertas nuevas de Cobradores de Ruta"
+                  {/* Finanzas */}
+                  {canViewCostsAndProfits && (
+                    <div className="pt-1 border-t border-slate-100">
+                      <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Finanzas
+                      </div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => selectSubTabFromMenu('expenses')}
+                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                          effectiveSubTab === 'expenses'
+                            ? 'bg-rose-50 text-rose-900'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
                       >
-                        🔔{' '}
-                        {
-                          (posFinanceData?.routeCollectorAlerts || []).filter(
-                            (a) => a.status === 'unread'
-                          ).length
-                        }
-                      </span>
-                    )}
-                  </button>
-                </>
-              )}
-
-              {canViewCostsAndProfits && (
-                <button
-                  type="button"
-                  onClick={() => setActiveSubTab('expenses')}
-                  className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                    effectiveSubTab === 'expenses'
-                      ? 'bg-rose-600 text-white shadow-xs'
-                      : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
-                  }`}
-                >
-                  <TrendingUp className="w-4 h-4 shrink-0" />
-                  <span>Gastos y Utilidad</span>
-                </button>
-              )}
-
-              {isAdminUser && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('loyalty')}
-                    className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                      effectiveSubTab === 'loyalty'
-                        ? 'bg-amber-500 text-slate-950 shadow-xs'
-                        : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
-                    }`}
-                  >
-                    <Award className="w-4 h-4 shrink-0" />
-                    <span>Clientes VIP / Puntos</span>
-                    {loyaltyCustomers.length > 0 && (
-                      <span className="bg-amber-100 text-amber-950 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0">
-                        {loyaltyCustomers.length}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('history')}
-                    className={`min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 ${
-                      effectiveSubTab === 'history'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'bg-white/70 text-slate-700 hover:text-slate-900 hover:bg-white border border-slate-200/60'
-                    }`}
-                  >
-                    <History className="w-4 h-4 shrink-0" />
-                    <span>Historial</span>
-                    <span className="bg-slate-200 text-slate-800 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0">
-                      {visibleSales.length}
-                    </span>
-                  </button>
-                </>
-              )}
-              </div>
-
-              {canScrollTabsRight && (
-                <button
-                  type="button"
-                  onClick={() => scrollSubTabsBy(280)}
-                  title="Ver más funciones (Caja, Cuentas por Cobrar, Gastos, Utilidad, Historial)"
-                  aria-label="Desplazar pestañas a la derecha"
-                  className="shrink-0 w-9 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                            <TrendingUp className="w-4 h-4" />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block font-bold text-slate-900 truncate">
+                              Gastos y Utilidad
+                            </span>
+                            <span className="block text-[11px] font-normal text-slate-500 truncate">
+                              Egresos operativos y margen
+                            </span>
+                          </span>
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -4142,6 +4430,16 @@ export const SalesView: React.FC<SalesViewProps> = ({
             setActiveSubTab('pos');
             setMobilePosTab('catalog');
           }}
+          showToast={showToast}
+        />
+      ) : effectiveSubTab === 'layaways' ? (
+        <LayawaysTab
+          inventory={inventory}
+          storeSettings={storeSettings}
+          userSession={userSession}
+          posFinanceData={posFinanceData}
+          onSavePOSFinanceData={onSavePOSFinanceData}
+          onSaveProduct={onSaveProduct}
           showToast={showToast}
         />
       ) : effectiveSubTab === 'pos' ? (
@@ -4943,7 +5241,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                             <span>
                               {item.hasWarranty
                                 ? `Con Garantía (${item.warrantyDuration || '30 Días'})`
-                                : '+ Agregar Código de Garantía'}
+                                : 'Sin garantía • Tocar para incluir'}
                             </span>
                           </button>
 
@@ -5879,76 +6177,200 @@ export const SalesView: React.FC<SalesViewProps> = ({
                 </div>
               )}
 
-              {/* Product Warranty Option Bar (Available for ANY product / invoice / ticket) */}
-              {canUseWarrantyModule && (
-              <div className="p-2 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={posIncludeWarranty}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setPosIncludeWarranty(checked);
-                        if (checked && !posWarrantyTerms) {
-                          setPosWarrantyTerms(getDefaultWarrantyTermsForStore());
-                        }
-                      }}
-                      className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                    />
-                    <span className="text-xs font-extrabold text-emerald-950 flex items-center gap-1">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>Incluir Garantía del Producto</span>
-                    </span>
-                  </label>
+              {/* Product Warranty Option Bar (Choose EXACT articles covered by warranty) */}
+              {canUseWarrantyModule && (() => {
+                const selectedWarrantyCount = cart.filter((it) => it.hasWarranty === true).length;
+                const toggleAllCartWarranty = (enable: boolean) => {
+                  setCart((prev) =>
+                    prev.map((it) => {
+                      if (enable) {
+                        const existingCodes =
+                          it.warrantyCodes && it.warrantyCodes.length > 0
+                            ? it.warrantyCodes
+                            : it.warrantyCode
+                            ? [it.warrantyCode]
+                            : [generateUniqueWarrantyCode(it.code, 0)];
+                        return {
+                          ...it,
+                          hasWarranty: true,
+                          warrantyDuration: it.warrantyDuration || posWarrantyDuration || '30 Días',
+                          warrantyCodes: existingCodes,
+                          warrantyCode: existingCodes.filter(Boolean).join(', '),
+                        };
+                      }
+                      return {
+                        ...it,
+                        hasWarranty: false,
+                        warrantyCode: '',
+                        warrantyCodes: [],
+                        warrantyNotes: '',
+                      };
+                    })
+                  );
+                  setPosIncludeWarranty(enable);
+                  if (enable && !posWarrantyTerms) {
+                    setPosWarrantyTerms(getDefaultWarrantyTermsForStore());
+                  }
+                };
 
-                  {posIncludeWarranty && (
-                    <div className="flex items-center gap-1 ml-auto">
-                      <select
-                        value={posWarrantyDuration}
-                        onChange={(e) => setPosWarrantyDuration(e.target.value)}
-                        className="px-2 py-0.5 bg-white border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-900 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                        title="Plazo de garantía del producto"
-                      >
-                        <option value="15 Días">15 Días</option>
-                        <option value="30 Días">30 Días (1 Mes)</option>
-                        <option value="2 Meses">2 Meses</option>
-                        <option value="3 Meses">3 Meses</option>
-                        <option value="6 Meses">6 Meses</option>
-                        <option value="1 Año">1 Año (12 Meses)</option>
-                        <option value="Según Artículo">Según Artículo</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => setShowPosWarrantyDetails((prev) => !prev)}
-                        className="px-2 py-0.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold cursor-pointer"
-                      >
-                        {showPosWarrantyDetails ? 'Ocultar' : 'Detalle'}
-                      </button>
+                return (
+                <div className="p-2 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={posIncludeWarranty}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setPosIncludeWarranty(checked);
+                          if (checked) {
+                            if (!posWarrantyTerms) {
+                              setPosWarrantyTerms(getDefaultWarrantyTermsForStore());
+                            }
+                            if (cart.length > 0 && selectedWarrantyCount === 0) {
+                              toggleAllCartWarranty(true);
+                            }
+                          } else {
+                            toggleAllCartWarranty(false);
+                          }
+                        }}
+                        className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                      />
+                      <span className="text-xs font-extrabold text-emerald-950 flex items-center gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>Incluir Garantía</span>
+                        {cart.length > 0 && (
+                          <span className="text-[10px] font-bold text-emerald-700 bg-white/80 border border-emerald-200 px-1.5 py-0.5 rounded-md">
+                            {selectedWarrantyCount}/{cart.length} art.
+                          </span>
+                        )}
+                      </span>
+                    </label>
+
+                    {posIncludeWarranty && (
+                      <div className="flex items-center gap-1 ml-auto">
+                        <select
+                          value={posWarrantyDuration}
+                          onChange={(e) => setPosWarrantyDuration(e.target.value)}
+                          className="px-2 py-0.5 bg-white border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-900 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                          title="Plazo de garantía del producto"
+                        >
+                          <option value="15 Días">15 Días</option>
+                          <option value="30 Días">30 Días (1 Mes)</option>
+                          <option value="2 Meses">2 Meses</option>
+                          <option value="3 Meses">3 Meses</option>
+                          <option value="6 Meses">6 Meses</option>
+                          <option value="1 Año">1 Año (12 Meses)</option>
+                          <option value="Según Artículo">Según Artículo</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setShowPosWarrantyDetails((prev) => !prev)}
+                          className="px-2 py-0.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          {showPosWarrantyDetails ? 'Ocultar' : 'Detalle'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Per-article selection checklist */}
+                  {posIncludeWarranty && cart.length > 0 && (
+                    <div className="pt-1.5 border-t border-emerald-200/70 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-emerald-900">
+                        <span>Elige qué artículos entran en garantía:</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleAllCartWarranty(true)}
+                            className="px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                          >
+                            Todos
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleAllCartWarranty(false)}
+                            className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          >
+                            Ninguno
+                          </button>
+                        </div>
+                      </div>
+                      <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+                        {cart.map((it) => {
+                          const checked = Boolean(it.hasWarranty);
+                          return (
+                            <label
+                              key={`wcheck_${it.code}`}
+                              className={`flex items-center justify-between gap-2 px-2 py-1 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-white border-emerald-300 text-emerald-950 font-bold'
+                                  : 'bg-slate-50/80 border-slate-200 text-slate-500'
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      const existingCodes =
+                                        it.warrantyCodes && it.warrantyCodes.length > 0
+                                          ? it.warrantyCodes
+                                          : it.warrantyCode
+                                          ? [it.warrantyCode]
+                                          : [generateUniqueWarrantyCode(it.code, 0)];
+                                      updateCartItemWarranty(it.code, {
+                                        hasWarranty: true,
+                                        warrantyDuration:
+                                          it.warrantyDuration || posWarrantyDuration || '30 Días',
+                                        warrantyCodes: existingCodes,
+                                        warrantyCode: existingCodes.filter(Boolean).join(', '),
+                                      });
+                                    } else {
+                                      updateCartItemWarranty(it.code, {
+                                        hasWarranty: false,
+                                        warrantyCode: '',
+                                        warrantyCodes: [],
+                                        warrantyNotes: '',
+                                      });
+                                    }
+                                  }}
+                                  className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+                                />
+                                <span className="truncate">{it.name}</span>
+                              </span>
+                              <span className="text-[10px] font-bold shrink-0">
+                                {checked ? 'Con garantía' : 'No aplica'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {posIncludeWarranty && showPosWarrantyDetails && (
+                    <div className="space-y-1.5 pt-1 border-t border-emerald-200/70">
+                      <input
+                        type="text"
+                        placeholder="Serie / Modelo / IMEI / Detalle del artículo (Opcional)"
+                        value={posWarrantySerialNotes}
+                        onChange={(e) => setPosWarrantySerialNotes(e.target.value)}
+                        className="w-full px-2 py-1 bg-white border border-emerald-200 rounded-lg text-[11px] text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <textarea
+                        rows={2}
+                        placeholder="Condiciones de cobertura de la garantía..."
+                        value={posWarrantyTerms}
+                        onChange={(e) => setPosWarrantyTerms(e.target.value)}
+                        className="w-full px-2 py-1 bg-white border border-emerald-200 rounded-lg text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-none"
+                      />
                     </div>
                   )}
                 </div>
-
-                {posIncludeWarranty && showPosWarrantyDetails && (
-                  <div className="space-y-1.5 pt-1 border-t border-emerald-200/70">
-                    <input
-                      type="text"
-                      placeholder="Serie / Modelo / IMEI / Detalle del artículo (Opcional)"
-                      value={posWarrantySerialNotes}
-                      onChange={(e) => setPosWarrantySerialNotes(e.target.value)}
-                      className="w-full px-2 py-1 bg-white border border-emerald-200 rounded-lg text-[11px] text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                    />
-                    <textarea
-                      rows={2}
-                      placeholder="Condiciones de cobertura de la garantía..."
-                      value={posWarrantyTerms}
-                      onChange={(e) => setPosWarrantyTerms(e.target.value)}
-                      className="w-full px-2 py-1 bg-white border border-emerald-200 rounded-lg text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-none"
-                    />
-                  </div>
-                )}
-              </div>
-              )}
+                );
+              })()}
 
               {/* Compact Discount + ISV + Subtotal Row */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1.5 border-t border-slate-100">
@@ -7149,13 +7571,20 @@ export const SalesView: React.FC<SalesViewProps> = ({
                       : [];
                   const combinedCodeStr = individualCodes.join(', ') || item.warrantyCode || '';
                   const hasExplicitNoWarranty =
-                    item.hasWarranty === false && !combinedCodeStr && !item.warrantyDuration;
+                    item.hasWarranty === false && !combinedCodeStr;
+                  const saleHasExplicitItemChoice = (sale.items || []).some(
+                    (si) =>
+                      si.hasWarranty === true ||
+                      si.hasWarranty === false ||
+                      Boolean(si.warrantyCode && si.warrantyCode.trim()) ||
+                      Boolean(si.warrantyCodes && si.warrantyCodes.some((c) => c && c.trim()))
+                  );
                   const hasItemWarranty =
                     !hasExplicitNoWarranty &&
                     Boolean(
-                      item.hasWarranty ||
+                      item.hasWarranty === true ||
                         combinedCodeStr ||
-                        sale.warrantyInfo?.enabled
+                        (!saleHasExplicitItemChoice && sale.warrantyInfo?.enabled)
                     );
                   const isWarrantyDisabled = Boolean(hasItemWarranty && item.warrantyDisabled);
                   const effectiveDurationLabel =

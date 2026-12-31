@@ -1261,7 +1261,7 @@ export function buildSaleDocumentHtml(
                       ${tpl.showItemDiscount && disc > 0 ? ` (Desc -${formatCurrencyL(disc)} c/u)` : ''}
                     </div>
                     ${
-                      wCodeStr || it.hasWarranty
+                      it.hasWarranty !== false && (wCodeStr || it.hasWarranty)
                         ? `<div style="font-size:9px;font-weight:800;color:#065f46;margin-top:1px;">
                             🛡️ Garantía${it.warrantyDuration ? ` (${it.warrantyDuration})` : ''}${wCodeStr ? `: Cód. ${wCodeStr}` : ''}${it.warrantyNotes ? ` • ${it.warrantyNotes}` : ''}
                           </div>`
@@ -1460,7 +1460,7 @@ export function buildSaleDocumentHtml(
                   <td>
                     <strong>${it.name}</strong>${it.size ? ` <span style="color:#475569;">(Talla: ${it.size})</span>` : ''}
                     ${
-                      wCodeStr || it.hasWarranty
+                      it.hasWarranty !== false && (wCodeStr || it.hasWarranty)
                         ? `<div style="font-size:9.5px;font-weight:800;color:#047857;margin-top:2px;">
                             🛡️ Garantía${it.warrantyDuration ? ` (${it.warrantyDuration})` : ''}${wCodeStr ? ` — Cód. Garantía: <span style="font-family:monospace;">${wCodeStr}</span>` : ''}${it.warrantyNotes ? ` (${it.warrantyNotes})` : ''}
                           </div>`
@@ -1748,7 +1748,7 @@ export async function downloadSalePdf(
         it.warrantyCodes && it.warrantyCodes.filter(Boolean).length > 0
           ? it.warrantyCodes.filter(Boolean).join(', ')
           : it.warrantyCode || '';
-      if (wCodeStr || it.hasWarranty) {
+      if (it.hasWarranty !== false && (wCodeStr || it.hasWarranty)) {
         doc.setFont('courier', 'bold');
         const wLine = `Garantia${it.warrantyDuration ? ` (${it.warrantyDuration})` : ''}${
           wCodeStr ? `: ${wCodeStr}` : ''
@@ -1986,7 +1986,7 @@ export async function downloadSalePdf(
           ? it.warrantyCodes.filter(Boolean).join(', ')
           : it.warrantyCode || '';
       const wSuffix =
-        wCodeStr || it.hasWarranty
+        it.hasWarranty !== false && (wCodeStr || it.hasWarranty)
           ? `\n[Garantía${it.warrantyDuration ? ` ${it.warrantyDuration}` : ''}${
               wCodeStr ? ` • Cód: ${wCodeStr}` : ''
             }${it.warrantyNotes ? ` • ${it.warrantyNotes}` : ''}]`

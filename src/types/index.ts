@@ -880,6 +880,104 @@ export interface PosQuotationRecord {
   convertedAt?: number;
 }
 
+export type LayawayPaymentFrequency = 'weekly' | 'biweekly' | 'monthly';
+
+export type LayawayStatus =
+  | 'active'
+  | 'paid'
+  | 'delivered'
+  | 'cancelled_forfeited';
+
+export interface LayawayPaymentRecord {
+  id: string;
+  receiptNumber: string;
+  amount: number;
+  paymentMethod: 'cash' | 'transfer' | 'card';
+  timestamp: number;
+  date: string;
+  receivedBy: string;
+  isInitialDeposit?: boolean;
+  previousBalance?: number;
+  newBalance?: number;
+  notes?: string;
+}
+
+export interface LayawayItem {
+  productId: string;
+  code: string;
+  name: string;
+  category?: string;
+  size?: string;
+  selectedColor?: string;
+  price: number;
+  cost?: number;
+  quantity: number;
+  subtotal: number;
+  img?: string;
+}
+
+export interface LayawayContractData {
+  storeName: string;
+  storeRtn?: string;
+  storePhone?: string;
+  storeAddress?: string;
+  customerName: string;
+  customerIdentity: string;
+  customerPhone: string;
+  customerAddress: string;
+  signLocation: string;
+  signDate: string;
+  graceDays: number;
+  customNotes?: string;
+  customerSignatureDataUrl?: string;
+  customerSignedAt?: string;
+  storeSignatureDataUrl?: string;
+  storeSignedAt?: string;
+  acceptedNonRefundableClause: boolean;
+  updatedAt?: number;
+}
+
+export interface LayawayRecord {
+  id: string;
+  companyId?: string;
+  layawayNumber: string;
+  timestamp: number;
+  date: string;
+  items: LayawayItem[];
+  totalItems: number;
+  totalAmount: number;
+  initialDeposit: number;
+  amountPaid: number;
+  balanceDue: number;
+  frequency: LayawayPaymentFrequency;
+  numberOfInstallments: number;
+  installmentAmount: number;
+  startDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  nextPaymentDate: string; // YYYY-MM-DD
+  graceDays: number;
+  reserveStock: boolean;
+  stockDeducted: boolean;
+  stockRestored?: boolean;
+  payments: LayawayPaymentRecord[];
+  customerName: string;
+  customerIdentity: string;
+  customerPhone: string;
+  customerAddress: string;
+  status: LayawayStatus;
+  deliveredAt?: number;
+  deliveredDate?: string;
+  deliveredBy?: string;
+  cancelledAt?: number;
+  cancelledDate?: string;
+  cancelledBy?: string;
+  cancelledReason?: string;
+  notes?: string;
+  createdBy?: string;
+  contract?: LayawayContractData;
+  updatedAt?: number;
+}
+
 export interface POSFinanceStoreData {
   companyId: string;
   shifts: CashRegisterShift[];
@@ -891,6 +989,7 @@ export interface POSFinanceStoreData {
   loyaltyConfig?: LoyaltyProgramConfig;
   loyaltyCustomers?: LoyaltyCustomerProfile[];
   quotations?: PosQuotationRecord[];
+  layaways?: LayawayRecord[];
   updatedAt: number;
 }
 
