@@ -544,7 +544,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       ? matchingCompany?.logoUrl || storeSettings?.logoUrl
       : undefined;
 
-  const effectiveDurationMs = durationMs || (isHoliday ? (welcomeUser ? 1900 : 3400) : 750);
+  const effectiveDurationMs = durationMs || (isHoliday ? (welcomeUser ? 2800 : 6500) : 750);
 
   // Allow Escape key to dismiss splash immediately
   useEffect(() => {
@@ -597,7 +597,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
       {/* Top Row: Quiet Unboxed Kicker + Accessible Skip Button */}
       <div className="relative z-10 w-full max-w-5xl flex items-center justify-between gap-4 min-h-[44px]">
-        <div className="w-16 sm:w-20 shrink-0" aria-hidden="true" />
+        <div className="w-28 sm:w-32 shrink-0" aria-hidden="true" />
         <p
           className={`text-xs font-medium tracking-[0.16em] text-center uppercase whitespace-nowrap truncate ${
             isHoliday ? 'text-amber-200/90' : 'text-emerald-400'
@@ -611,14 +611,36 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             ? 'Felices Fiestas · 2026 — 2027'
             : 'MIAPPHN · Acceso Seguro'}
         </p>
-        <div className="w-16 sm:w-20 flex justify-end shrink-0">
+        <div className="w-28 sm:w-32 flex justify-end shrink-0">
           {onSkip && (
             <button
               type="button"
               onClick={onSkip}
-              className="min-h-[40px] sm:min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-300/90 hover:text-amber-100 border border-white/15 hover:border-amber-200/40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
+              className={`relative min-h-[40px] sm:min-h-[38px] px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-extrabold tracking-wide whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 transition-transform duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-200 animate-SkipPressPulse ${
+                isHoliday
+                  ? 'bg-gradient-to-r from-amber-400 via-amber-300 to-orange-400 text-slate-950 shadow-[0_0_20px_rgba(251,191,36,0.5)] border border-amber-100/80 hover:brightness-110'
+                  : 'bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 shadow-[0_0_18px_rgba(16,185,129,0.45)] border border-emerald-200/80 hover:brightness-110'
+              }`}
             >
-              Omitir
+              <span
+                className={`pointer-events-none absolute inset-0 rounded-full animate-SkipRipple ${
+                  isHoliday ? 'border-2 border-amber-300/80' : 'border-2 border-emerald-300/80'
+                }`}
+                aria-hidden="true"
+              />
+              <span>Omitir</span>
+              <svg
+                className="w-3.5 h-3.5 shrink-0 animate-SkipArrowNudge"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path
+                  fillRule="evenodd"
+                  d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z"
+                  clipRule="evenodd"
+                />
+              </svg>
             </button>
           )}
         </div>
@@ -823,6 +845,20 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           0%, 100% { opacity: 0.4; }
           50% { opacity: 1; }
         }
+        @keyframes SkipPressPulse {
+          0%, 100% { transform: scale(1); }
+          45% { transform: scale(1.06); }
+          55% { transform: scale(0.95); }
+          68% { transform: scale(1.03); }
+        }
+        @keyframes SkipRipple {
+          0% { transform: scale(1); opacity: 0.75; }
+          100% { transform: scale(1.38); opacity: 0; }
+        }
+        @keyframes SkipArrowNudge {
+          0%, 100% { transform: translateX(0); }
+          50% { transform: translateX(2.5px); }
+        }
         .animate-ShoeStepFront { animation: ShoeStepFront 0.85s infinite ease-in-out; }
         .animate-ShoeStepBack { animation: ShoeStepBack 0.85s infinite ease-in-out; }
         .animate-FloorShadow { animation: FloorShadow 0.85s infinite ease-in-out; }
@@ -841,6 +877,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         .animate-HolidayTwinkleA { animation: HolidayTwinkle 2.1s ease-in-out infinite; }
         .animate-HolidayTwinkleB { animation: HolidayTwinkle 2.8s ease-in-out 0.6s infinite; }
         .animate-HolidayTwinkleC { animation: HolidayTwinkle 2.4s ease-in-out 1.1s infinite; }
+        .animate-SkipPressPulse { animation: SkipPressPulse 2.1s ease-in-out infinite; }
+        .animate-SkipRipple { animation: SkipRipple 2.1s ease-out infinite; }
+        .animate-SkipArrowNudge { animation: SkipArrowNudge 1.4s ease-in-out infinite; }
 
         @media (prefers-reduced-motion: reduce) {
           .animate-ShoeStepFront,
@@ -857,7 +896,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           .animate-OrnamentSwayC,
           .animate-HolidayTwinkleA,
           .animate-HolidayTwinkleB,
-          .animate-HolidayTwinkleC {
+          .animate-HolidayTwinkleC,
+          .animate-SkipPressPulse,
+          .animate-SkipRipple,
+          .animate-SkipArrowNudge {
             animation: none !important;
             opacity: 1 !important;
             transform: none !important;

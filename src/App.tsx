@@ -615,7 +615,7 @@ export const App: React.FC = () => {
   });
   const [isSplashExiting, setIsSplashExiting] = useState<boolean>(false);
   const [splashDurationMs, setSplashDurationMs] = useState<number>(
-    holidaySplashActive ? 3400 : 950
+    holidaySplashActive ? 6500 : 950
   );
   const [isSkeletonTransition, setIsSkeletonTransition] = useState<boolean>(() => {
     const cached = getCachedInventory(getActiveCompanyId());
@@ -662,8 +662,8 @@ export const App: React.FC = () => {
         sessionStorage.setItem('stockmaster_splash_2027_shown', '1');
       }
     }
-    const totalMs = isHoliday2027SeasonActive() ? 3400 : 950;
-    const exitAtMs = isHoliday2027SeasonActive() ? 2900 : 650;
+    const totalMs = isHoliday2027SeasonActive() ? 6500 : 950;
+    const exitAtMs = isHoliday2027SeasonActive() ? 5950 : 650;
     setSplashDurationMs(totalMs);
 
     splashTimersRef.current.exit = setTimeout(() => {
@@ -684,7 +684,7 @@ export const App: React.FC = () => {
     if (splashTimersRef.current.hide) clearTimeout(splashTimersRef.current.hide);
 
     const effectiveDuration = isHoliday2027SeasonActive()
-      ? Math.max(durationMs, 1950)
+      ? Math.max(durationMs, 2800)
       : durationMs;
     setSplashDurationMs(effectiveDuration);
 
